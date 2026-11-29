@@ -122,6 +122,11 @@ class _Tok(object):
         return "%s%r" % (self.kind, self.text)
 
 
+def _ansi_quote(s, i, start):
+    """位置 i 的单引号是不是 $'…'（ANSI-C 引号）的开头：前一个字符是未转义的 $。"""
+    return i - 1 >= start and s[i - 1] == "$" and not (i - 2 >= start and s[i - 2] == "\\")
+
+
 def _lex(s):
     """Bash 词法（守卫所需子集）。返回 (items, None) 或 (None, "unparseable")。
     引号未闭合 / 末尾悬挂反斜杠 / $( 或反引号未闭合 ⇒ unparseable（调用方默认拒）。"""
@@ -149,7 +154,7 @@ def _lex(s):
         buf = []
         quoted = False
         subst = False
-        qstack = []        # 未闭合的引号栈：[(引号字符, 开引号时的 $( 嵌套层数)]
+        qstack = []        # 未闭合的引号栈：[(引号字符, 开引号时的 $( 嵌套层数, 是否 $'…' ANSI-C 引号)]
         depth = 0          # 未闭合的 $( 与其内 ( 的层数
         ticks = 0          # 是否在反引号内
         while i < n:
@@ -157,12 +162,17 @@ def _lex(s):
             nxt = s[i + 1] if i + 1 < n else ""
             q = qstack[-1] if qstack else None
             if q and q[0] == "'":
-                # 单引号里一切字面（含反斜杠与 $(），直到下一个单引号
-                if c == "'":
-                    qstack.pop()
-                else:
+                if q[2] and c == "\\" and nxt:
+                    # $'…' 里的反斜杠转义下一个字符（原样保留，不解释）
                     buf.append(c)
-                i += 1
+                    buf.append(nxt)
+                    i += 2
+                elif c == "'":
+                    qstack.pop()
+                    i += 1
+                else:
+                    buf.append(c)             # 单引号里一切字面（含反斜杠与 $(）
+                    i += 1
             elif c == "\\":
                 if nxt == "\n":                      # 续行
                     i += 2
@@ -180,21 +190,25 @@ def _lex(s):
                     return None, "unparseable"
             elif c == "'":
                 if q and q[0] == '"':
-                    buf.append(c)                  # 双引号里的单引号是字面（"it's fine"）
-                    i += 1
+                    if q[1] < depth:
+                        # 外层双引号管不到 $() 里面：这里另起一段单引号（"$(grep '(' f)"）
+                        qstack.append(("'", depth, _ansi_quote(s, i, start)))
+                        quoted = True
+                    else:
+                        buf.append(c)          # 同一层的双引号里，单引号是字面（"it's fine"）
                 else:
-                    qstack.append(("'", depth))
+                    qstack.append(("'", depth, _ansi_quote(s, i, start)))
                     quoted = True
-                    i += 1
+                i += 1
             elif c == '"':
                 quoted = True
                 if q and q[0] == '"':
                     if q[1] < depth:
-                        qstack.append(('"', depth))   # $() 里另起的一层双引号
+                        qstack.append(('"', depth, False))   # $() 里另起的一层双引号
                     else:
-                        qstack.pop()                  # 闭合
+                        qstack.pop()                          # 闭合
                 else:
-                    qstack.append(('"', depth))
+                    qstack.append(('"', depth, False))
                 i += 1
             elif c == "`":
                 buf.append(c)
@@ -1098,6 +1112,10 @@ def selftest():
         "echo \"don't panic: $HOME stays literal in single quotes 'x y'\"",
         "git commit -m 'say \"hi\"'",
         "echo \"it's $(date)\"",
+        # 命令替换包在双引号里时，替换内部的引号独立解析（Bugbot 4731146806）
+        "echo \"$(grep '(' file)\"",
+        "echo \"$(printf '%s\\n' \"a b\")\"",
+        "git commit -m \"fix: $(git rev-parse --short HEAD) (it's done)\"",
         "python3 hooks/test-gzx-invariants.py",
         "git add skills/gan-zhong-xue/gzx_cli.py",
         "git commit -m 'update gzx_cli.py'",

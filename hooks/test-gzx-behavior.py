@@ -202,8 +202,13 @@ LEX_ROWS = [
     ("git commit -m \"don't do this\"", ["git", "commit", "-m", "don't do this"]),
     ("echo 'say \"hi\"'", ["echo", 'say "hi"']),
     ("echo \"it's $(date)\"", ["echo", "it's $(date)"]),
+    # 嵌套：命令替换包在双引号里时，替换内部的引号独立解析（Bugbot 4731146806）
+    ("echo \"$(grep '(' f)\"", ["echo", "$(grep ( f)"]),
+    ("echo \"$(echo \"it's\")\"", ["echo", "$(echo it's)"]),
+    ("echo \"$(cat 'a(b)c')\"", ["echo", "$(cat a(b)c)"]),
+    ("echo \"$(printf '%s\\n' \"x y\")\"", ["echo", "$(printf %s\\n x y)"]),
     # 命令替换里的引号：引号内的括号不改嵌套层数（整个命令替换是一个词）
-    (r'echo "$(echo "a)b")"', ["echo", "$(echo a)b)"]),
+    ("echo \"$(echo 'a)b')\"", ["echo", "$(echo a)b)"]),
     (r"cat $(echo 'x)y')z", ["cat", "$(echo x)y)z"]),
     (r"find . -name x -exec true {} \;", ["find", ".", "-name", "x", "-exec", "true", "{}", ";"]),
     # ── 注释（词首 #）与其余 ──
@@ -219,6 +224,10 @@ LEX_ROWS = [
     ("echo `x", None),
     ("echo $(x", None),
     ("echo a\\", None),
+    # 嵌套引号未闭合（bash 同样报错）
+    ("echo \"$(echo \"a)\"", None),           # 内层双引号未闭合
+    ("echo \"$(echo 'a)\"", None),           # 单引号未闭合
+    ("echo \"$(echo 'it's')\"", None),       # 单引号里的 it's 提前闭合
 ]
 
 # (原文, 词序号, 期望 quoted, 期望 subst)
