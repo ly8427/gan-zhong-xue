@@ -219,7 +219,14 @@ LEX_ROWS = [
     ("echo \"$(printf '%s\\n' \"x y\")\"", ["echo", "$(printf %s\\n x y)"]),
     # 命令替换包在双引号里时，替换内部按「未加引号」规则处理反斜杠（Bugbot 4731205606）
     ("echo \"$(echo it\\'s)\"", ["echo", "$(echo it's)"]),
-    ("echo \"$(echo \\')\"", ["echo", "$(echo ')"]),      # grok #3099 §3 的原句
+    ("echo \"$(echo \\')\"", ["echo", "$(echo ')"]),
+    # grok #3099 §3 的全部原句，逐字（2bc7815 的标题写了「原句逐字」却只钉了上一行与一行缩短形；此处补齐）
+    ("echo \"ok $(echo \\') end\"", ["echo", "ok $(echo ') end"]),
+    ("echo \"$(echo it\\'s fine)\"", ["echo", "$(echo it's fine)"]),
+    ("git commit -m \"fix $(echo \\')\"", ["git", "commit", "-m", "fix $(echo ')"]),
+    # 同一层（不在命令替换里）：双引号内的反斜杠只转义 $ ` " \ 与换行，\' 的反斜杠留着
+    ("echo \"it\\'s fine\"", ["echo", "it\\'s fine"]),
+    ("git commit -m \"don\\'t panic\"", ["git", "commit", "-m", "don\\'t panic"]),
     ("echo \"$(echo \\\"x\\\")\"", ["echo", "$(echo \"x\")"]),
     ("echo \"$(echo \"a\\\"b\")\"", ["echo", "$(echo a\"b)"]),
     ("echo \"pre $(x) it's\"", ["echo", "pre $(x) it's"]),
@@ -681,6 +688,11 @@ def test_behavior(g, bash, work):
             "git commit -m \"I don't, and she doesn't, and he won't\"",
             "echo \"$(grep '(' file)\"",                          # 嵌套命令替换里的引号（Bugbot 4731146806）
             "echo \"$(echo \\')\"",                               # 嵌套命令替换里的转义撇号（Bugbot 4731205606）
+            "echo \"ok $(echo \\') end\"",                       # 同上；以下五行是 grok #3099 §3 原句与同层形，逐字
+            "echo \"$(echo it\\'s fine)\"",
+            "git commit -m \"fix $(echo \\')\"",
+            "echo \"it\\'s fine\"",                              # 同一层的转义撇号：反斜杠留着
+            "git commit -m \"don\\'t panic\"",
             "git add skills/gan-zhong-xue/gzx_cli.py",
             "git commit -m 'touch gzx_cli.py'",
             "echo see gzx-append",

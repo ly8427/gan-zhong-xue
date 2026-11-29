@@ -1125,6 +1125,10 @@ def selftest():
         "echo \"$(echo \\')\"",
         "git commit -m \"fix $(echo \\')\"",
         "echo \"it\\'s fine\"",
+        # grok #3099 §3 余下两句原句 + 同层转义撇号的提交形（逐字；补 2bc7815 标题的「原句逐字」）
+        "echo \"ok $(echo \\') end\"",
+        "echo \"$(echo it\\'s fine)\"",
+        "git commit -m \"don\\'t panic\"",
         "python3 hooks/test-gzx-invariants.py",
         "git add skills/gan-zhong-xue/gzx_cli.py",
         "git commit -m 'update gzx_cli.py'",
@@ -1406,6 +1410,10 @@ def selftest():
         # 两条都不是靠 unparseable 误伤。
         ("echo > ~/.gan-zhong-xue/map.md \"$(echo \\')\"", "redirect-to-protected"),
         ("echo \"$(echo \\')\" > ~/.gan-zhong-xue/map.md", "structure:$("),
+        # grok #3099 §3 余下两句原句写到数据目录：同样仍拒，同样不是靠 unparseable
+        ("echo \"ok $(echo \\') end\" > ~/.gan-zhong-xue/map.md", "structure:$("),
+        ("echo \"$(echo it\\'s fine)\" > ~/.gan-zhong-xue/map.md", "structure:$("),
+        ("echo > ~/.gan-zhong-xue/map.md \"$(echo it\\'s fine)\"", "redirect-to-protected"),
         # 最小对 B（dsh #3087 §2.2）：同前缀、只差一个收尾双引号 ⇒ 仍不可解析。
         # 禁「串尾栈非空就别拒」式修法——它会把 ; > 从字面放回真算子。
         ("git commit -m \"don't", "structure:unparseable"),
