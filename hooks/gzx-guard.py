@@ -1122,6 +1122,9 @@ def selftest():
         "git commit -m \"fix: it\\'s $(git rev-parse --short HEAD)\"",
         "echo \"$(echo \"quoted \\\"x\\\" here\")\"",
         "echo `$(echo done)`",
+        "echo \"$(echo \\')\"",
+        "git commit -m \"fix $(echo \\')\"",
+        "echo \"it\\'s fine\"",
         "python3 hooks/test-gzx-invariants.py",
         "git add skills/gan-zhong-xue/gzx_cli.py",
         "git commit -m 'update gzx_cli.py'",
@@ -1398,6 +1401,11 @@ def selftest():
         ("cat ~/.gan-zhong-xue/map.md & python3 -c \"open('m','w')\"", "structure"),
         ("find ~/.gan-zhong-xue -name map.md -execdir rm {} \\;", "find:-execdir"),
         ("cat ~/.gan-zhong-xue/map.md 'oops", "structure"),
+        # grok #3099 §3 的对照：嵌套替换里的转义撇号本身不再是「不可解析」——写到别处放行；
+        # 写向数据目录时拒，规则族取决于命令里谁在前（重定向在前 = 重定向族，替换在前 = 结构族），
+        # 两条都不是靠 unparseable 误伤。
+        ("echo > ~/.gan-zhong-xue/map.md \"$(echo \\')\"", "redirect-to-protected"),
+        ("echo \"$(echo \\')\" > ~/.gan-zhong-xue/map.md", "structure:$("),
         # 最小对 B（dsh #3087 §2.2）：同前缀、只差一个收尾双引号 ⇒ 仍不可解析。
         # 禁「串尾栈非空就别拒」式修法——它会把 ; > 从字面放回真算子。
         ("git commit -m \"don't", "structure:unparseable"),

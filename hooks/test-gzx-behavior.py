@@ -219,6 +219,7 @@ LEX_ROWS = [
     ("echo \"$(printf '%s\\n' \"x y\")\"", ["echo", "$(printf %s\\n x y)"]),
     # 命令替换包在双引号里时，替换内部按「未加引号」规则处理反斜杠（Bugbot 4731205606）
     ("echo \"$(echo it\\'s)\"", ["echo", "$(echo it's)"]),
+    ("echo \"$(echo \\')\"", ["echo", "$(echo ')"]),      # grok #3099 §3 的原句
     ("echo \"$(echo \\\"x\\\")\"", ["echo", "$(echo \"x\")"]),
     ("echo \"$(echo \"a\\\"b\")\"", ["echo", "$(echo a\"b)"]),
     ("echo \"pre $(x) it's\"", ["echo", "pre $(x) it's"]),
@@ -679,6 +680,7 @@ def test_behavior(g, bash, work):
             "git commit -m \"don't panic\"",                       # 双引号里的撇号（Bugbot 4728306167）
             "git commit -m \"I don't, and she doesn't, and he won't\"",
             "echo \"$(grep '(' file)\"",                          # 嵌套命令替换里的引号（Bugbot 4731146806）
+            "echo \"$(echo \\')\"",                               # 嵌套命令替换里的转义撇号（Bugbot 4731205606）
             "git add skills/gan-zhong-xue/gzx_cli.py",
             "git commit -m 'touch gzx_cli.py'",
             "echo see gzx-append",
