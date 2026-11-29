@@ -179,9 +179,13 @@ def _lex(s):
                 else:
                     return None, "unparseable"
             elif c == "'":
-                qstack.append(("'", depth))
-                quoted = True
-                i += 1
+                if q and q[0] == '"':
+                    buf.append(c)                  # 双引号里的单引号是字面（"it's fine"）
+                    i += 1
+                else:
+                    qstack.append(("'", depth))
+                    quoted = True
+                    i += 1
             elif c == '"':
                 quoted = True
                 if q and q[0] == '"':
@@ -1043,6 +1047,9 @@ def selftest():
         "env FOO=bar ~/.gan-zhong-xue/gzx-append.sh map",
         "FOO=bar bash ~/.gan-zhong-xue/gzx-append.sh map",
         "python3 '%s/gzx_cli.py' preflight" % _pkg_skill,
+        # pi #3077 A1 / A2（dsh #3079 §2 表-4）：官方件紧跟启动器链的良性半保持放行
+        "env '%s/gzx_cli.py' save-cell" % _pkg_skill,
+        "python3 '%s/gzx_cli.py' save-cell" % _pkg_skill,
         "python3 %s/gzx_cli.py preflight" % _pkg_skill,
         "python3 '%s/gzx_cli.py' cell '<概念>'" % _pkg_skill,
         "python.exe '%s' preflight" % _cli_native,
@@ -1086,6 +1093,11 @@ def selftest():
         # ── 同仓开发：命令名不是启动器类 = 只是在处理一个叫这名字的文件 ──
         "cd /tmp/gan-zhong-xue && git status",
         "git commit -m \"fix gan-zhong-xue bug\"",
+        # 引号里的另一种引号是字面（Bugbot 4728306167：日常写法曾被引号栈误判成不可解析而拒）
+        "git commit -m \"it's a fix\"",
+        "echo \"don't panic: $HOME stays literal in single quotes 'x y'\"",
+        "git commit -m 'say \"hi\"'",
+        "echo \"it's $(date)\"",
         "python3 hooks/test-gzx-invariants.py",
         "git add skills/gan-zhong-xue/gzx_cli.py",
         "git commit -m 'update gzx_cli.py'",
@@ -1264,6 +1276,11 @@ def selftest():
          "structure:<("),
         # dsh #3075 §2 判别用例：字符过滤挡不住的「贴在选项上的载荷」——按能力判，不给豁免
         ("python3 -c'exec(open(\"/tmp/p\").read())' ~/.gan-zhong-xue/gzx-append.sh", "prefix:python3"),
+        # pi #3077 V1 / V2 原句；dsh #3079 §2 验收：rule 须与 env tee 那条同源（prefix 族），不得是字符集那条
+        ("python3 -c'exec(open(\"/tmp/p\").read())' '%s/gzx_cli.py' save-cell" % _pkg_skill,
+         "prefix:python3"),
+        ("sudo -n python3 -c'exec(open(\"/tmp/p\").read())' '%s/gzx_cli.py' save-cell" % _pkg_skill,
+         "prefix:sudo"),
         ("sudo -n tee x ~/.gan-zhong-xue/gzx-append.sh", "prefix:sudo"),
         ("sudo -n sh -c 'printf x >> ~/.gan-zhong-xue/map.md' ~/.gan-zhong-xue/gzx-append.sh",
          "prefix:sudo"),

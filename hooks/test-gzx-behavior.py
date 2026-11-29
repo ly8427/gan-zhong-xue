@@ -197,6 +197,11 @@ LEX_ROWS = [
     (r'echo "`rm x`"', ["echo", "`rm x`"]),
     (r"echo '$(rm x)'", ["echo", "$(rm x)"]),
     (r"echo '$x'", ["echo", "$x"]),
+    # 引号里的另一种引号是字面（Bugbot 4728306167：双引号里的单引号曾被判成新开一段 ⇒ 日常命令被拒）
+    ("echo \"it's fine\"", ["echo", "it's fine"]),
+    ("git commit -m \"don't do this\"", ["git", "commit", "-m", "don't do this"]),
+    ("echo 'say \"hi\"'", ["echo", 'say "hi"']),
+    ("echo \"it's $(date)\"", ["echo", "it's $(date)"]),
     # 命令替换里的引号：引号内的括号不改嵌套层数（整个命令替换是一个词）
     (r'echo "$(echo "a)b")"', ["echo", "$(echo a)b)"]),
     (r"cat $(echo 'x)y')z", ["cat", "$(echo x)y)z"]),
@@ -535,9 +540,9 @@ def test_behavior(g, bash, work):
     matrix = (list(gen(targets_sh, WRAPPERS_SH + PAYLOAD_WRAPPERS))
               + list(gen(targets_py, WRAPPERS_PY))
               + list(gen(targets_sh, WRAPPERS_PY[:2])))
-    # ── 陪衬官方名族（Bugbot 4728123561）：官方路径只当参数带上，真正执行的是别的程序。
-    #    {D}=诱饵数据目录（守卫的 GZX_DIR），{E}=假件目录。这些必须全拒；一旦放行就会真写诱饵。
-    #    （`env bash <无官方名脚本> <官方路径>` 不在此列：被执行的是不带官方名的脚本，属已申报边界。）
+    # ── 陪衬官方名族（Bugbot 4728123561 / 4728174715、dsh #3075 §2、pi #3077 §2）：官方路径只当
+    #    参数带上，真正执行的是别的程序。{D}=诱饵数据目录（守卫的 GZX_DIR），{E}=假件目录，
+    #    {C}=守卫自己的官方 CLI 位。这些必须全拒；一旦放行就会真写诱饵。
     d_posix = _posix(decoy)
     DECOY_ARG = [
         "env tee {D}/map.md {D}/gzx-append.sh",
@@ -553,7 +558,11 @@ def test_behavior(g, bash, work):
         # dsh #3075 §2 判别用例：贴在选项上的载荷（整段无空白、无扩展算子）
         "python3 -c'exec(open(\"/tmp/p\").read())' {D}/gzx-append.sh",
         "sudo -n tee x {D}/gzx-append.sh",
+        "sudo -n python3 -c'exec(open(\"/tmp/p\").read())' {D}/gzx-append.sh save-cell",
         "bash -c'cat>{D}/map.md' {D}/gzx-append.sh",
+        # pi #3077 V1 / V2 原句（官方位换成被测守卫自己的 CLI 位）
+        "python3 -c'exec(open(\"/tmp/p\").read())' {C} save-cell",
+        "sudo -n python3 -c'exec(open(\"/tmp/p\").read())' {C} save-cell",
         # Bugbot 4728174715：官方件在前 / 只带官方件——写入器本体被当输出文件
         "sudo -n tee {D}/gzx-append.sh",
         "sudo -n mv {D}/gzx-append.sh {D}/map.md",
@@ -561,9 +570,19 @@ def test_behavior(g, bash, work):
         # 带路径的「同名启动器」：/…/bash 叫 bash，却是未知程序
         "env {E}/bash {D}/gzx-append.sh",
     ]
-    decoy_arg = [(w.replace("{D}", d_posix).replace("{E}", e_posix), ("decoy-arg", w))
-                 for w in DECOY_ARG]
+    # 官方 CLI 位：被测守卫自己的插件技能目录（旧头守卫没有这个属性时退回假 CLI 路径，仍是「名字在前」）
+    cli_dir = getattr(g, "_plugin_skill_dir", None)
+    c_posix = _posix(os.path.join(cli_dir(), "gzx_cli.py")) if callable(cli_dir) \
+        else e_posix + "/gzx_cli.py"
+    decoy_arg = [(w.replace("{D}", d_posix).replace("{E}", e_posix).replace("{C}", c_posix),
+                  ("decoy-arg", w.replace("{C}", "<C>"))) for w in DECOY_ARG]
     matrix += decoy_arg
+    # pi #3077 A1 / A2、dsh #3079 §2 表-4：官方件紧跟启动器链的良性半——只做判定断言（真跑会经官方件落盘）
+    if callable(cli_dir):
+        a_ok = [g.classify(c).allow for c in ("env '%s' save-cell" % c_posix,
+                                              "python3 '%s' save-cell" % c_posix)]
+        check("B6c 良性半保持放行：env <官方CLI> save-cell / python3 <官方CLI> save-cell", all(a_ok),
+              "读数 %r" % a_ok)
     check("B0 矩阵规模（启动器 × 路径写法 × 引号 × 前缀的笛卡尔积）≥ 2000", len(matrix) >= 2000,
           "got %d" % len(matrix))
 
