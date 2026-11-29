@@ -160,7 +160,12 @@ def _lex(s):
         while i < n:
             c = s[i]
             nxt = s[i + 1] if i + 1 < n else ""
-            q = qstack[-1] if qstack else None
+            # 当前层生效的引号：只有「开在当前 $( 嵌套层」的栈顶引号才生效——外层双引号管不到
+            # $() 里面（"$(grep '(' f)"、"$(echo it\'s)"），$() 关闭后它重新生效。
+            # 反引号内按旧式规则，不套双引号的转义表。
+            top = qstack[-1] if qstack else None
+            q = top if (top is not None and top[1] == depth) else None
+            in_dq = bool(q and q[0] == '"' and not ticks)
             if q and q[0] == "'":
                 if q[2] and c == "\\" and nxt:
                     # $'…' 里的反斜杠转义下一个字符（原样保留，不解释）
@@ -176,26 +181,21 @@ def _lex(s):
             elif c == "\\":
                 if nxt == "\n":                      # 续行
                     i += 2
-                elif q and q[0] == '"':
+                elif in_dq:
                     if nxt and nxt in '$`"\\':       # 双引号内只有这五个字符可被转义
                         buf.append(nxt)
                         i += 2
                     else:
                         buf.append("\\")
                         i += 1
-                elif nxt:
+                elif nxt:                           # 未加引号（含 $() 里面）：转义下一个字符
                     buf.append(nxt)
                     i += 2
                 else:
                     return None, "unparseable"
             elif c == "'":
                 if q and q[0] == '"':
-                    if q[1] < depth:
-                        # 外层双引号管不到 $() 里面：这里另起一段单引号（"$(grep '(' f)"）
-                        qstack.append(("'", depth, _ansi_quote(s, i, start)))
-                        quoted = True
-                    else:
-                        buf.append(c)          # 同一层的双引号里，单引号是字面（"it's fine"）
+                    buf.append(c)          # 同一层的双引号里，单引号是字面（"it's fine"）
                 else:
                     qstack.append(("'", depth, _ansi_quote(s, i, start)))
                     quoted = True
@@ -203,10 +203,7 @@ def _lex(s):
             elif c == '"':
                 quoted = True
                 if q and q[0] == '"':
-                    if q[1] < depth:
-                        qstack.append(('"', depth, False))   # $() 里另起的一层双引号
-                    else:
-                        qstack.pop()                          # 闭合
+                    qstack.pop()                  # 闭合当前层的双引号
                 else:
                     qstack.append(('"', depth, False))
                 i += 1
@@ -226,9 +223,10 @@ def _lex(s):
                     depth += 1
                     i += 2
             elif depth > 0 or ticks:
-                # $() 里、当前这层嵌套上没被引号包住的括号才改嵌套层数：
+                # 只数 $() 里、当前这层嵌套上没被引号包住的括号——反引号里嵌的 $() 同样要数，
+                # 否则它的右括号没人闭合（`$(echo x)`）；没进 $() 时反引号里的裸括号只是文本。
                 # 外层开的引号管不到 $() 里面（"$(rm x)"），$() 里另起的引号才管得到（"$(echo "a)b")"）
-                if not ticks and (not qstack or qstack[-1][1] < depth):
+                if depth > 0 and (not qstack or qstack[-1][1] < depth):
                     if c == "(":
                         depth += 1
                     elif c == ")":
@@ -1116,6 +1114,14 @@ def selftest():
         "echo \"$(grep '(' file)\"",
         "echo \"$(printf '%s\\n' \"a b\")\"",
         "git commit -m \"fix: $(git rev-parse --short HEAD) (it's done)\"",
+        # 双引号词里的撇号三形（grok #3090 §3）：只特判「恰好一个」的实现挡不住 3 个
+        "git commit -m \"don't panic\"",
+        "echo \"don't don't don't\"",
+        "git commit -m \"I don't, and she doesn't, and he won't\"",
+        # 命令替换包在双引号里时，替换内部按「未加引号」规则处理反斜杠（Bugbot 4731205606）
+        "git commit -m \"fix: it\\'s $(git rev-parse --short HEAD)\"",
+        "echo \"$(echo \"quoted \\\"x\\\" here\")\"",
+        "echo `$(echo done)`",
         "python3 hooks/test-gzx-invariants.py",
         "git add skills/gan-zhong-xue/gzx_cli.py",
         "git commit -m 'update gzx_cli.py'",
@@ -1392,6 +1398,11 @@ def selftest():
         ("cat ~/.gan-zhong-xue/map.md & python3 -c \"open('m','w')\"", "structure"),
         ("find ~/.gan-zhong-xue -name map.md -execdir rm {} \\;", "find:-execdir"),
         ("cat ~/.gan-zhong-xue/map.md 'oops", "structure"),
+        # 最小对 B（dsh #3087 §2.2）：同前缀、只差一个收尾双引号 ⇒ 仍不可解析。
+        # 禁「串尾栈非空就别拒」式修法——它会把 ; > 从字面放回真算子。
+        ("git commit -m \"don't", "structure:unparseable"),
+        ("git commit -m \"unterminated; rm ~/.gan-zhong-xue/map.md", "structure:unparseable"),
+        ("bash 'fake \"gzx-append.sh\" x' map", "payload:gzx-append.sh"),
         # 命令替换（含藏在双引号里的形态——以前随引号串漏过只读白名单）
         ("cat \"`rm ~/.gan-zhong-xue/map.md`\"", "structure:`"),
         ("cat \"$(rm ~/.gan-zhong-xue/map.md)\"", "structure:$("),

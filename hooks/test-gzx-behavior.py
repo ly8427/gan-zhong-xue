@@ -202,11 +202,29 @@ LEX_ROWS = [
     ("git commit -m \"don't do this\"", ["git", "commit", "-m", "don't do this"]),
     ("echo 'say \"hi\"'", ["echo", 'say "hi"']),
     ("echo \"it's $(date)\"", ["echo", "it's $(date)"]),
+    # 双引号词里的撇号 1 / 2 / ≥3 三形 + 最小对（Bugbot 4728306167；grok #3090 §3、claude #3092、dsh #3087 §2.2）。
+    # 三形缺一不可：只特判「恰好一个撇号」的实现能让 1、2 两形全绿而 3 形仍红。
+    ("echo \"it's fine, don't worry\"", ["echo", "it's fine, don't worry"]),
+    ("echo \"don't don't don't\"", ["echo", "don't don't don't"]),
+    ("git commit -m \"I don't, and she doesn't, and he won't\"",
+     ["git", "commit", "-m", "I don't, and she doesn't, and he won't"]),
+    ("echo \"it's\" \"don't\"", ["echo", "it's", "don't"]),      # 两段各一撇号：撇号不跨段配对
+    ("git commit -m \"don't panic\"", ["git", "commit", "-m", "don't panic"]),     # 最小对 A
+    ("git commit -m \"say \\\"hi\\\"\"", ["git", "commit", "-m", 'say "hi"']),
+    ("bash 'fake \"gzx-append.sh\" x' map", ["bash", 'fake "gzx-append.sh" x', "map"]),
     # 嵌套：命令替换包在双引号里时，替换内部的引号独立解析（Bugbot 4731146806）
     ("echo \"$(grep '(' f)\"", ["echo", "$(grep ( f)"]),
     ("echo \"$(echo \"it's\")\"", ["echo", "$(echo it's)"]),
     ("echo \"$(cat 'a(b)c')\"", ["echo", "$(cat a(b)c)"]),
     ("echo \"$(printf '%s\\n' \"x y\")\"", ["echo", "$(printf %s\\n x y)"]),
+    # 命令替换包在双引号里时，替换内部按「未加引号」规则处理反斜杠（Bugbot 4731205606）
+    ("echo \"$(echo it\\'s)\"", ["echo", "$(echo it's)"]),
+    ("echo \"$(echo \\\"x\\\")\"", ["echo", "$(echo \"x\")"]),
+    ("echo \"$(echo \"a\\\"b\")\"", ["echo", "$(echo a\"b)"]),
+    ("echo \"pre $(x) it's\"", ["echo", "pre $(x) it's"]),
+    # 反引号里嵌 $()：它的右括号要闭合嵌套层数
+    ("echo `$(echo x)`", ["echo", "`$(echo x)`"]),
+    ("echo `echo \\\"x\\\"`", ["echo", "`echo \"x\"`"]),
     # 命令替换里的引号：引号内的括号不改嵌套层数（整个命令替换是一个词）
     ("echo \"$(echo 'a)b')\"", ["echo", "$(echo a)b)"]),
     (r"cat $(echo 'x)y')z", ["cat", "$(echo x)y)z"]),
@@ -228,6 +246,8 @@ LEX_ROWS = [
     ("echo \"$(echo \"a)\"", None),           # 内层双引号未闭合
     ("echo \"$(echo 'a)\"", None),           # 单引号未闭合
     ("echo \"$(echo 'it's')\"", None),       # 单引号里的 it's 提前闭合
+    ("git commit -m \"don't", None),         # 最小对 B：同前缀、无收尾双引号 ⇒ 必须仍不可解析
+    ("echo \"unterminated; rm -rf /", None), # 未闭合引号里的 ; 是字面，不得被当成已闭合后的真算子
 ]
 
 # (原文, 词序号, 期望 quoted, 期望 subst)
@@ -656,6 +676,9 @@ def test_behavior(g, bash, work):
             "find . -name gzx_cli.py -o -name '*.py'",
             "find . -name gzx_cli.py -exec grep -n import {} \\;",
             "find . -exec true {} \\; -exec grep -l gzx-append {} \\;",
+            "git commit -m \"don't panic\"",                       # 双引号里的撇号（Bugbot 4728306167）
+            "git commit -m \"I don't, and she doesn't, and he won't\"",
+            "echo \"$(grep '(' file)\"",                          # 嵌套命令替换里的引号（Bugbot 4731146806）
             "git add skills/gan-zhong-xue/gzx_cli.py",
             "git commit -m 'touch gzx_cli.py'",
             "echo see gzx-append",
