@@ -22,6 +22,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gzx_version_sites as _vsites  # noqa: E402  （board #130 rev3 C2：版本站点单一来源）
+
 # Windows CI 运行器控制台编码非 UTF-8（GitHub windows-latest 实测 cp1252）：打印中文
 # 测试名即 UnicodeEncodeError，套件第一条 check 就崩（PR 头 38231ee 的 Windows check
 # 红的根因）。测试输出强制 UTF-8，与运行平台控制台无关；出错字符降级替换不炸。
@@ -443,6 +446,65 @@ def test_audit_no_raw_command():
         _rmtree(d)
 
 
+def test_b2_lexer_drift_pin():
+    """board #130 rev3 B2 漂移钉：共享叶子模块（gzx_shell_lexer）的复合操作符表
+    必须被守卫 _OPS 最长匹配清单覆盖——两侧清单从此漂移即红（capture 整段切词
+    来自叶子模块；守卫判定层 Token 词法留 guard，capture 禁止 import 守卫）。"""
+    sys.path.insert(0, os.path.join(REPO, "hooks"))
+    import gzx_shell_lexer as leaf
+    import importlib.util as _ilu
+    import re as _re
+    spec = _ilu.spec_from_file_location(
+        "gzx_guard_probe", os.path.join(REPO, "hooks", "gzx-guard.py"))
+    g = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(g)
+    missing = [op for op in leaf._GLUED_COMPOUND if op not in g._OPS]
+    check("B2 漂移钉：叶子复合操作符表 ⊆ 守卫 _OPS（%d 项）" % len(leaf._GLUED_COMPOUND),
+          not missing, "缺=%r" % missing)
+    check("B2 单一来源：capture 的切词来自叶子模块",
+          "gzx_shell_lexer" in open(os.path.join(REPO, "hooks", "gzx-capture.py"),
+                                    encoding="utf-8").read())
+    check("B2 方向禁令：capture 不 import 守卫",
+          not _re.search(r"import\s+gzx_guard|from\s+gzx_guard",
+                         open(os.path.join(REPO, "hooks", "gzx-capture.py"),
+                              encoding="utf-8").read()))
+
+
+def test_bump_version_negative():
+    """board #130 rev3 C2 负例：bump-version 在仓库副本上运行后
+    ① 七站点同步到 CHANGELOG 权威值；② hooks/matcher.json 字节不变（豁免在案）。"""
+    import gzx_version_sites as vs
+    before = {}
+    d = tempfile.mkdtemp(prefix="gzx-bump-")
+    try:
+        for rel in [vs.CHANGELOG_RELPATH] + [s[1] for s in vs.VERSION_SITES] \
+                + [vs.MATCHER_RELPATH]:
+            src = os.path.join(REPO, rel)
+            dst = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst)
+            with open(dst, "rb") as f:
+                before[rel] = f.read()
+        script = os.path.join(REPO, "scripts", "bump-version.py")
+        proc = subprocess.run([sys.executable, script, "--repo", d],
+                              capture_output=True, timeout=60)
+        check("C2 负例：bump-version 退出码 0", proc.returncode == 0,
+              proc.stderr.decode("utf-8", "replace")[:200])
+        auth = vs.authoritative_version(REPO)
+        for name, rel, _anchor, _depth in vs.VERSION_SITES:
+            with open(os.path.join(d, rel), "rb") as f:
+                now = f.read()
+            check("C2 负例：%s 同步到权威值 %s" % (name, auth),
+                  auth.encode() in now,
+                  "权威=%s" % auth)
+        with open(os.path.join(d, vs.MATCHER_RELPATH), "rb") as f:
+            matcher_now = f.read()
+        check("C2 负例：bump 后 hooks/matcher.json 字节不变",
+              matcher_now == before[vs.MATCHER_RELPATH])
+    finally:
+        _rmtree(d)
+
+
 def test_version_face():
     """(d)③ 版本面单点（board #122 r8，pi #2776 第五版定版）：七处头注 ==
     CHANGELOG 首个 ## 版本行；断言三件套（分母/分子/诊断分布）+ 负例 +
@@ -450,28 +512,21 @@ def test_version_face():
     import re as _re
     changelog = open(os.path.join(REPO, "CHANGELOG.md"), encoding="utf-8").read()
 
+    # board #130 rev3 C2：站点清单与权威解析抽到 hooks/gzx_version_sites.py
+    # （bump-version.py 与本断言共用同一来源，不再各抄一份；matcher 有意不在清单）。
     def parse_authoritative(text):
-        """权威源解析：首个 ## 行必须以裸 vX.Y.Z 开头（禁 [Unreleased]/未发布
-        标记——pi #2776 负例两种写法）；解析不到 ⇒ ValueError（fail-closed）。"""
-        for ln in text.splitlines():
-            if ln.startswith("## "):
-                m = _re.match(r"^## (v\d+\.\d+\.\d+)\b", ln)
-                if not m or _re.search(r"未发布|Unreleased|draft", ln, _re.I):
-                    raise ValueError("CHANGELOG 首段不可解析为权威版本: %r" % ln)
-                return m.group(1)
-        raise ValueError("CHANGELOG 无任何 ## 版本行")
+        """权威源解析（委托单一来源；本包装保留负例用的 ValueError 语义）。"""
+        tmp = tempfile.mkdtemp(prefix="gzx-vauth-")
+        try:
+            with open(os.path.join(tmp, "CHANGELOG.md"), "w", encoding="utf-8") as f:
+                f.write(text)
+            return _vsites.authoritative_version(tmp)
+        finally:
+            _rmtree(tmp)
 
-    auth = parse_authoritative(changelog)
+    auth = _vsites.authoritative_version(REPO)
 
-    sites = [
-        ("SKILL.md", "skills/gan-zhong-xue/SKILL.md", "# 干中学 (Learning by Doing)", 30),
-        ("gzx-append.sh", "skills/gan-zhong-xue/gzx-append.sh", "# gzx-append.sh —", 5),
-        ("gzx_lock_append.py", "skills/gan-zhong-xue/gzx_lock_append.py", "gzx-lock-append.py —", 5),
-        ("gzx-capture.py", "hooks/gzx-capture.py", "gzx-capture.py —", 5),
-        ("test-gzx-integration.py", "hooks/test-gzx-integration.py", "test-gzx-integration.py —", 5),
-        ("test-gzx-invariants.py", "hooks/test-gzx-invariants.py", '"""test-gzx-invariants.py —', 5),
-        ("README.md", "README.md", "## 机制层（", 60),
-    ]
+    sites = _vsites.VERSION_SITES
     tags = {}
     for name, rel, anchor, depth in sites:
         # 只扫每站点自带深度内的头区——头注标签总在文件头；全文件扫会让
@@ -989,6 +1044,8 @@ def main():
     test_map_field_greppable()
     test_migration_no_rewrite()
     test_version_face()
+    test_b2_lexer_drift_pin()
+    test_bump_version_negative()
     print("\n%s：%d 项失败" % ("FAILED" if FAILS else "ALL PASS", len(FAILS)))
     return 1 if FAILS else 0
 

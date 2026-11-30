@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""bump-version.py — 版本号一键同步（board #130 rev3 C2 / gemini 文档 2.3）。
+
+用法：
+  python scripts/bump-version.py [--repo ROOT] [VERSION]
+
+VERSION 缺省 = 从 CHANGELOG 首段解析的权威版本（单一真相源；禁 未发布/Unreleased/draft）。
+同步集 = hooks/gzx_version_sites.py 的 VERSION_SITES 七站点（锚点行内的 vX.Y.Z 标签）。
+matcher.json **不在同步集**（version_exemption 豁免在案，待实测配置快照）；
+invariants 有负例钉「bump 后 matcher.json 字节不变」。
+
+只替换锚点行内的版本标签；行尾与文件其余字节保持原样（splitlines(keepends)，
+newline="" 写回）；锚点行恰 1 处（fail-closed，多/少命中即报错退出）。"""
+
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "hooks"))
+from gzx_version_sites import (  # noqa: E402
+    VERSION_SITES, MATCHER_RELPATH, authoritative_version,
+)
+
+_TAG_RE = re.compile(r"v\d+\.\d+\.\d+")
+
+
+def main(argv):
+    repo = os.path.abspath(argv[argv.index("--repo") + 1] if "--repo" in argv else ".")
+    rest = [a for a in argv if a not in ("--repo",) and a != os.path.abspath(repo)]
+    version = rest[0] if rest else authoritative_version(repo)
+    if not _TAG_RE.fullmatch(version):
+        sys.stderr.write("版本号形状不对: %r（期望 vX.Y.Z）\n" % version)
+        return 2
+
+    changed = 0
+    for name, rel, anchor, depth in VERSION_SITES:
+        path = os.path.join(repo, rel)
+        with open(path, encoding="utf-8", newline="") as f:
+            data = f.read()
+        lines = data.splitlines(keepends=True)
+        hits = [i for i, ln in enumerate(lines[:depth]) if anchor in ln]
+        if len(hits) != 1:
+            sys.stderr.write("fail-closed：%s 锚点命中 %d 行（期望 1）\n" % (name, len(hits)))
+            return 1
+        i = hits[0]
+        new_line, n = _TAG_RE.subn(version, lines[i])
+        if n == 0:
+            sys.stderr.write("fail-closed：%s 锚点行无版本标签: %r\n" % (name, lines[i]))
+            return 1
+        if new_line != lines[i]:
+            lines[i] = new_line
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write("".join(lines))
+            changed += 1
+        print("%-26s %s" % (name, new_line.strip()[:70]))
+
+    print("matcher.json 不在同步集（version_exemption 豁免在案，见 hooks/matcher.json）")
+    print("done: version=%s, %d/%d 站点有改动" % (version, changed, len(VERSION_SITES)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
