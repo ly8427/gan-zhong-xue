@@ -687,6 +687,12 @@ def test_behavior(g, bash, work):
             ('"%s" jsonl <<\'E\'\n{"id":1}\nE' % w_sh, True, "writer-heredoc"),
             ('python3 "%s" save-cell <<\'E\'\n{"k":"v"}\nE' % cli_g, True, "cli-heredoc"),
             ('python3 -u "%s" save-cell <<\'E\'\n{"k":"v"}\nE' % cli_g, True, "cli-heredoc"),
+            ('python3 -Wignore "%s" save-cell <<\'E\'\n{"k":"v"}\nE' % cli_g,
+             True, "cli-heredoc"),
+            ('python3 -Xdev "%s" save-cell <<\'E\'\n{"k":"v"}\nE' % cli_g,
+             True, "cli-heredoc"),
+            ('python3 -W "%s" save-cell <<\'E\'\nx\nE' % cli_g, False, "prefix:python3"),
+            ('python3 -X "%s" save-cell <<\'E\'\nx\nE' % cli_g, False, "prefix:python3"),
             ('python3 -B "%s" pending-add <<\'E\'\n- 未挖点: 示例\nE' % cli_g,
              True, "cli-heredoc"),
             ('python3 -c\'exec(open("/tmp/p").read())\' "%s" save-cell <<\'E\'\nx\nE'

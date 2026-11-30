@@ -679,9 +679,25 @@ def _gates(cmds, tool_cwd=None):
 # dsh #3129 §1：照字面「选项天然可越过」会放开 `-c` 载荷的任意代码执行，故
 #   * `-c` / `-m` / `--` / 任何含 `/` 或 `\` 的词元一律不豁免（走通用流程 = 现状 prefix 族拒）；
 #   * 白名单只收「不执行代码」的解释器选项，改动须评审可见。
-_HEREDOC_PY_OPTS = frozenset({"-u", "-B", "-E", "-I", "-s", "-W", "-X"})
+# grok #3141（解释器实跑）/ Bugbot 4735001371：裸 `-W`/`-X` 在真 python 语义里**吞掉
+# 下一个词元当选项值**——`python3 -W <官方CLI> save-cell` 真正执行的是与动词同名的
+# 文件（cwd 里可被同名假件顶替），官方 CLI 根本没跑；故裸 `-W`/`-X` **不豁免**（通用
+# 流程 prefix 族拒），仅粘着形（`-Wignore`/`-Xdev`，单词元、不吞后随）可豁免。
+_HEREDOC_PY_OPTS = frozenset({"-u", "-B", "-E", "-I", "-s"})
+_HEREDOC_PY_OPT_ATTACHED = re.compile(r"-[WX][A-Za-z0-9_.=+-]+\Z")
 _WRITER_HEREDOC_VERBS = frozenset({"map", "jsonl", "pending", "candidates", "audit"})
 _CLI_HEREDOC_VERBS = frozenset({"save-cell", "pending-add"})
+
+
+def _heredoc_py_opt_exempt(text):
+    """heredoc 形里解释器与官方件之间的选项词元是否可越过（闭集判定）。
+    裸旗标（-u/-B/-E/-I/-s）精确匹配；-W/-X 只认粘着形（值并进同词元，不吞后随）；
+    其余（-c/-m/--、裸 -W/-X、含 / 或 \\ 的词元）一律不豁免。"""
+    if text in _HEREDOC_PY_OPTS:
+        return True
+    if "/" in text or "\\" in text or "$" in text or "`" in text:
+        return False
+    return _HEREDOC_PY_OPT_ATTACHED.fullmatch(text) is not None
 
 
 def _find_heredoc_delims(cmdline):
@@ -842,7 +858,7 @@ def _official_heredoc_decision(cmd, tool_cwd=None):
         if idx is None or idx + 1 != len(words) - 1:
             return None
         for t in words[1:idx]:
-            if t.subst or t.text not in _HEREDOC_PY_OPTS:
+            if t.subst or not _heredoc_py_opt_exempt(t.text):
                 return None    # 闭集之外 ⇒ 不豁免 ⇒ 通用流程（prefix 族拒，dsh #3129 §1 表）
         if not _identity_ok(words[idx].text, CLI_FILENAME, tool_cwd):
             return Decision(False, "heredoc:cli_identity")
@@ -1182,6 +1198,12 @@ def selftest():
         ("python3 -E -u '%s/gzx_cli.py' pending-add <<'E'\n"
          "- 未挖点: 示例\n"
          "E") % _pkg_skill,
+        ("python3 -Wignore '%s/gzx_cli.py' save-cell <<'E'\n"
+         "{\"概念\": \"示例\", \"分层\": \"甲\"}\n"
+         "E") % _pkg_skill,
+        ("python3 -Xdev '%s/gzx_cli.py' save-cell <<'E'\n"
+         "{\"概念\": \"示例\", \"分层\": \"甲\"}\n"
+         "E") % _pkg_skill,
         # ── 同仓开发：命令名不是启动器类 = 只是在处理一个叫这名字的文件 ──
         "cd /tmp/gan-zhong-xue && git status",
         "git commit -m \"fix gan-zhong-xue bug\"",
@@ -1410,6 +1432,13 @@ def selftest():
          % _pkg_skill, "prefix:python3"),
         ("python3 -m http.server '%s/gzx_cli.py' save-cell <<'E'\nx\nE"
          % _pkg_skill, "prefix:python3"),
+        # grok #3141（解释器实跑）/ Bugbot 4735001371：裸 -W/-X 吞下一个词元当选项值
+        # ——真正执行的是与动词同名的文件（cwd 可被假件顶替），官方 CLI 未被执行。
+        # 裸 -W/-X 不豁免；-W/-X 仅粘着形（-Wignore/-Xdev，单词元）可豁免。
+        ("python3 -W '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
+         "prefix:python3"),
+        ("python3 -X '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
+         "prefix:python3"),
         ("sudo -n ~/.gan-zhong-xue/gzx-append.sh map", "prefix:sudo"),
         ("timeout 5 ~/.gan-zhong-xue/gzx-append.sh map", "prefix:timeout"),
         ("env -i bash ~/.gan-zhong-xue/gzx-append.sh map", "prefix:env"),
@@ -1588,12 +1617,11 @@ def selftest():
         ("source gzx-append.sh map", "identity:gzx-append.sh"),
         (". gzx-append.sh map", "identity:gzx-append.sh"),
         ("bash <<< 'gzx-append.sh'", "identity:gzx-append.sh"),
-        # grok #3134 绑定 1 / dsh #3139 §3-2（board #130 rev3 A1）：-W 带值词元与
-        # -Wignore 粘连形在 **heredoc 形**一律不豁免（白名单是词元精确匹配，值词元
-        # 不被吞）——带 heredoc 负例钉（非 heredoc 形见上方「已申报代价」段）。
+        # grok #3134 绑定 1 / dsh #3139 §3-2（board #130 rev3 A1）：-W 带值词元两形
+        # 在 **heredoc 形**不豁免（白名单词元精确匹配）——grok #3141 修正口径：裸 -W/-X
+        # 吞后随词元（真执行的是动词同名文件）⇒ 不豁免；粘着形（-Wignore/-Xdev）不吞
+        # 后随 ⇒ 可豁免（允许钉见上方 allows；此处钉两 token 形与裸 -W/-X）。
         ("python3 -W ignore '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
-         "prefix:python3"),
-        ("python3 -Wignore '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
          "prefix:python3"),
     ]
     fails = []
@@ -1612,6 +1640,11 @@ def selftest():
         d = classify("./.gan-zhong-xue/gzx-append.sh map")
         if d.allow:
             fails.append("A2 cwd 臂护栏：无工具 cwd 时按 hook cwd 解析应仍拒")
+    else:
+        # Bugbot 4735001351（PR #8）：前提不成立时必须显式 SKIP 留痕，不得静默——
+        # 主验收格不可伪造为已验证（#128 C3「跳过不得表现为通过」同款）。
+        skipped.append("A2 cwd 臂（hook cwd == 官方安装根 %r，喂不同 cwd 的前提不成立）"
+                       % _cwd_home)
     # 环境条件（dsh #3055 §3：裸名用例按「安装态是否存在」条件生效；跳过显式打印
     # 且留在分母里，不伪造 PASS——#128 C3「跳过不得表现为通过」的守卫侧同款）
     conds = {
