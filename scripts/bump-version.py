@@ -47,7 +47,9 @@ def main(argv):
         sys.stderr.write("版本号形状不对: %r（期望 vX.Y.Z）\n" % version)
         return 2
 
-    changed = 0
+    # 阶段 1：全部站点只读校验 + 预备替换（GPT PR#8 P2：验证全部成功才动笔——
+    # 旧实现逐站边验边写，后站 fail-closed 时前站已被改，仓库残留不一致的版本元数据）
+    plans = []
     for name, rel, anchor, depth in VERSION_SITES:
         path = os.path.join(repo, rel)
         with open(path, encoding="utf-8", newline="") as f:
@@ -63,11 +65,16 @@ def main(argv):
             sys.stderr.write("fail-closed：%s 锚点行无版本标签: %r\n" % (name, lines[i]))
             return 1
         if new_line != lines[i]:
-            lines[i] = new_line
-            with open(path, "w", encoding="utf-8", newline="") as f:
-                f.write("".join(lines))
-            changed += 1
+            plans.append((name, path, lines, i, new_line))
         print("%-26s %s" % (name, new_line.strip()[:70]))
+
+    # 阶段 2：全部校验通过，统一写回
+    changed = 0
+    for name, path, lines, i, new_line in plans:
+        lines[i] = new_line
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write("".join(lines))
+        changed += 1
 
     print("matcher.json 不在同步集（version_exemption 豁免在案，见 hooks/matcher.json）")
     print("done: version=%s, %d/%d 站点有改动" % (version, changed, len(VERSION_SITES)))

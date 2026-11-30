@@ -556,6 +556,32 @@ def test_bump_version_negative():
             matcher_now = f.read()
         check("C2 负例：bump 后 hooks/matcher.json 字节不变",
               matcher_now == before[vs.MATCHER_RELPATH])
+
+        # GPT PR#8 P2 负例：事务性——坏掉**末站**锚点 ⇒ bump 必须整体失败
+        # 且**所有站点零改动**（旧实现逐站边验边写，前站已被改 = 版本元数据不一致）。
+        last_name, last_rel, last_anchor, _depth = vs.VERSION_SITES[-1]
+        last_path = os.path.join(d, last_rel)
+        with open(last_path, "rb") as f:
+            last_before = f.read()
+        broken = last_before.decode("utf-8").replace(last_anchor, "XX 破坏锚点 XX", 1)
+        broken_b = broken.encode("utf-8")
+        with open(last_path, "w", encoding="utf-8", newline="") as f:
+            f.write(broken)
+        proc2 = subprocess.run([sys.executable, script, "--repo", d],
+                               capture_output=True, timeout=60)
+        check("C2 负例：末站锚点被破坏 ⇒ bump 退出码非 0",
+              proc2.returncode != 0, "rc=%d" % proc2.returncode)
+        # 事务性断言：其余六站零改动（对比破坏前基线）；末站保持被破坏后的字节
+        # （bump 既没写它、也没"顺手"同步前六站）
+        untouched = True
+        for _n, rel, _a, _dp in vs.VERSION_SITES[:-1]:
+            with open(os.path.join(d, rel), "rb") as f:
+                if f.read() != before[rel]:
+                    untouched = False
+        check("C2 负例：末站失败 ⇒ 其余站点零改动（事务性）", untouched)
+        with open(last_path, "rb") as f:
+            check("C2 负例：末站保持被破坏字节（bump 未写它）",
+                  f.read() == broken_b)
     finally:
         _rmtree(d)
 
