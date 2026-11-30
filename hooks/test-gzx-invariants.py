@@ -51,22 +51,12 @@ def _posix(p):
 
 
 def _find_git_bash():
-    """Windows 上优先找 Git Bash（避开 WSL bash）；POSIX 上直接用系统 bash。"""
-    if os.name != "nt":
-        return shutil.which("bash")
-    for cand in (r"C:\Program Files\Git\bin\bash.exe",
-                 r"C:\Program Files\Git\usr\bin\bash.exe"):
-        if os.path.exists(cand):
-            return cand
-    b = shutil.which("bash")
-    if b:
-        try:
-            r = subprocess.run([b, "-c", "uname -s"], capture_output=True, timeout=15)
-            if b"MINGW" in r.stdout or b"MSYS" in r.stdout:
-                return b
-        except Exception:
-            pass
-    return None
+    """跨平台探测 bash：共享实现 = gzx_lock_append.find_git_bash
+    （board #130 rev3 C3 残留收口，dsh #3139 §4：此前本套件自带逐字同逻辑的
+    探测——C3 点名的漂移风险最后一份，接单一来源）。"""
+    sys.path.insert(0, SKILL_DIR)
+    import gzx_lock_append as _lock_mod
+    return _lock_mod.find_git_bash()
 
 
 BASH_EXE = _find_git_bash()

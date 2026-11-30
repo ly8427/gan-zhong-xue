@@ -1588,10 +1588,21 @@ def selftest():
         ("source gzx-append.sh map", "identity:gzx-append.sh"),
         (". gzx-append.sh map", "identity:gzx-append.sh"),
         ("bash <<< 'gzx-append.sh'", "identity:gzx-append.sh"),
+        # grok #3134 绑定 1 / dsh #3139 §3-2（board #130 rev3 A1）：-W 带值词元与
+        # -Wignore 粘连形在 **heredoc 形**一律不豁免（白名单是词元精确匹配，值词元
+        # 不被吞）——带 heredoc 负例钉（非 heredoc 形见上方「已申报代价」段）。
+        ("python3 -W ignore '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
+         "prefix:python3"),
+        ("python3 -Wignore '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
+         "prefix:python3"),
     ]
+    fails = []
+    skipped = []
     # ── A2 cwd 臂（board #130 rev3 / D10 主验收格：今天红、改后绿）——
     # 相对官方路径按事件负载的工具侧 cwd 解析（喂一个不同的 cwd 即可，无需真宿主）。
     # 护栏：不带 tool_cwd 时仍按 hook 进程 cwd 解析（误拒方向保留，不得反向放开）。
+    # 注：fails/skipped 初值在本块**之前**（dsh #3139 §3-1：本格失败必须走 FAIL 打印
+    # 与 failures 计数，不得因 UnboundLocalError 崩掉整条 selftest，也不得被重置清空）。
     _cwd_home = os.path.dirname(GZX_DIR.rstrip("/\\"))
     if (_cwd_home and os.path.isabs(_cwd_home)
             and os.path.normcase(_cwd_home) != os.path.normcase(os.getcwd())):
@@ -1607,8 +1618,6 @@ def selftest():
         "writer-on-path": lambda: _head_is_official(WRITER_MARK),
         "writer-not-on-path": lambda: not _head_is_official(WRITER_MARK + ".sh"),
     }
-    fails = []
-    skipped = []
     for entry in allows:
         c, cond = entry if isinstance(entry, tuple) else (entry, None)
         if cond and not conds[cond]():
