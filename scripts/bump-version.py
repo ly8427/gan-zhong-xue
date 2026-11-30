@@ -17,6 +17,14 @@ import os
 import re
 import sys
 
+# Windows CI/控制台可能是 cp1252：打印中文锚点行（如「机制层（」）即 UnicodeEncodeError
+# （与 guard selftest / 两套测试的同类修复同源）。输出强制 UTF-8，与控制台无关。
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "hooks"))
 from gzx_version_sites import (  # noqa: E402
@@ -27,8 +35,13 @@ _TAG_RE = re.compile(r"v\d+\.\d+\.\d+")
 
 
 def main(argv):
-    repo = os.path.abspath(argv[argv.index("--repo") + 1] if "--repo" in argv else ".")
-    rest = [a for a in argv if a not in ("--repo",) and a != os.path.abspath(repo)]
+    if "--repo" in argv:
+        i = argv.index("--repo")
+        repo = os.path.abspath(argv[i + 1])
+        rest = argv[:i] + argv[i + 2:]
+    else:
+        repo = os.path.abspath(".")
+        rest = argv
     version = rest[0] if rest else authoritative_version(repo)
     if not _TAG_RE.fullmatch(version):
         sys.stderr.write("版本号形状不对: %r（期望 vX.Y.Z）\n" % version)

@@ -291,6 +291,13 @@ def _dbg(msg):
 
 
 def main():
+    # Windows CI/控制台可能是 cp1252：失败诊断行含中文（「写入失败」），打印即崩——
+    # 输出强制 UTF-8（与 guard selftest / 测试套件的同类修复同源）。
+    for _s in (sys.stdout, sys.stderr):
+        try:
+            _s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     try:
         raw = sys.stdin.read()
         event = json.loads(raw)
