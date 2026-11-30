@@ -24,6 +24,8 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gzx_version_sites as _vsites  # noqa: E402  （board #130 rev3 C2：版本站点单一来源）
+import re as _re9
+_TAG9_RE = _re9.compile(r"v\d+\.\d+\.\d+")  # C2 负例：站点放到旧版本用
 
 # Windows CI 运行器控制台编码非 UTF-8（GitHub windows-latest 实测 cp1252）：打印中文
 # 测试名即 UnicodeEncodeError，套件第一条 check 就崩（PR 头 38231ee 的 Windows check
@@ -557,13 +559,22 @@ def test_bump_version_negative():
         check("C2 负例：bump 后 hooks/matcher.json 字节不变",
               matcher_now == before[vs.MATCHER_RELPATH])
 
-        # GPT PR#8 P2 负例：事务性——坏掉**末站**锚点 ⇒ bump 必须整体失败
-        # 且**所有站点零改动**（旧实现逐站边验边写，前站已被改 = 版本元数据不一致）。
+        # GPT PR#8 P2 负例（有鉴别力版本）：站点先放到旧版本 v0.0.9（**需要写**），
+        # 末站锚点破坏 ⇒ bump 整体失败 ⇒ 前六站必须**仍是 v0.0.9**（两阶段未写）。
+        # 旧「边验边写」实现在这里会把前六站同步成 v1.2.0 ⇒ 本钉必红。
+        # （Bugbot 4742826713：仓库已在权威版本时「零改动」无鉴别力——本构造消除。）
         last_name, last_rel, last_anchor, _depth = vs.VERSION_SITES[-1]
         last_path = os.path.join(d, last_rel)
-        with open(last_path, "rb") as f:
-            last_before = f.read()
-        broken = last_before.decode("utf-8").replace(last_anchor, "XX 破坏锚点 XX", 1)
+        pre = {}
+        for _n, rel, anchor, _dp in vs.VERSION_SITES[:-1]:
+            path = os.path.join(d, rel)
+            with open(path, encoding="utf-8", newline="") as f:
+                txt = f.read()
+            pre[rel] = _TAG9_RE.sub("v0.0.9", txt, count=1)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(pre[rel])
+        with open(last_path, encoding="utf-8", newline="") as f:
+            broken = f.read().replace(last_anchor, "XX 破坏锚点 XX", 1)
         broken_b = broken.encode("utf-8")
         with open(last_path, "w", encoding="utf-8", newline="") as f:
             f.write(broken)
@@ -571,17 +582,19 @@ def test_bump_version_negative():
                                capture_output=True, timeout=60)
         check("C2 负例：末站锚点被破坏 ⇒ bump 退出码非 0",
               proc2.returncode != 0, "rc=%d" % proc2.returncode)
-        # 事务性断言：其余六站零改动（对比破坏前基线）；末站保持被破坏后的字节
-        # （bump 既没写它、也没"顺手"同步前六站）
         untouched = True
-        for _n, rel, _a, _dp in vs.VERSION_SITES[:-1]:
+        for _n, rel, _anchor, _dp in vs.VERSION_SITES[:-1]:
             with open(os.path.join(d, rel), "rb") as f:
-                if f.read() != before[rel]:
+                if f.read() != pre[rel].encode("utf-8"):
                     untouched = False
-        check("C2 负例：末站失败 ⇒ 其余站点零改动（事务性）", untouched)
+        check("C2 负例：前六站需要写（v0.0.9）而末站失败 ⇒ 零写入（事务性，可鉴别）",
+              untouched)
         with open(last_path, "rb") as f:
             check("C2 负例：末站保持被破坏字节（bump 未写它）",
                   f.read() == broken_b)
+        with open(os.path.join(d, vs.MATCHER_RELPATH), "rb") as f:
+            check("C2 负例：末站失败 ⇒ matcher.json 字节不变",
+                  f.read() == before[vs.MATCHER_RELPATH])
     finally:
         _rmtree(d)
 
