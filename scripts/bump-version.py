@@ -37,6 +37,10 @@ _TAG_RE = re.compile(r"v\d+\.\d+\.\d+")
 def main(argv):
     if "--repo" in argv:
         i = argv.index("--repo")
+        if i + 1 >= len(argv):
+            sys.stderr.write("usage: bump-version.py [--repo ROOT] [VERSION]\n"
+                             "--repo 需要一个值\n")
+            return 2
         repo = os.path.abspath(argv[i + 1])
         rest = argv[:i] + argv[i + 2:]
     else:
@@ -44,7 +48,8 @@ def main(argv):
         rest = argv
     version = rest[0] if rest else authoritative_version(repo)
     if not _TAG_RE.fullmatch(version):
-        sys.stderr.write("版本号形状不对: %r（期望 vX.Y.Z）\n" % version)
+        sys.stderr.write("版本号形状不对: %r（期望 vX.Y.Z）\n"
+                         "usage: bump-version.py [--repo ROOT] [VERSION]\n" % version)
         return 2
 
     # 阶段 1：全部站点只读校验 + 预备替换（GPT PR#8 P2：验证全部成功才动笔——
@@ -52,6 +57,9 @@ def main(argv):
     plans = []
     for name, rel, anchor, depth in VERSION_SITES:
         path = os.path.join(repo, rel)
+        if not os.path.isfile(path):
+            sys.stderr.write("fail-closed：%s 站点文件不存在: %s\n" % (name, path))
+            return 1
         with open(path, encoding="utf-8", newline="") as f:
             data = f.read()
         lines = data.splitlines(keepends=True)
@@ -60,6 +68,13 @@ def main(argv):
             sys.stderr.write("fail-closed：%s 锚点命中 %d 行（期望 1）\n" % (name, len(hits)))
             return 1
         i = hits[0]
+        # 冷agent M3：锚点行内只允许恰一个 vX.Y.Z 标签——多个（历史引用/兼容标注）
+        # 时 fail-closed 报错退出，禁止无差别重写全部标签（会把历史引用静默改成权威版本）。
+        tag_count = len(_TAG_RE.findall(lines[i]))
+        if tag_count != 1:
+            sys.stderr.write("fail-closed：%s 锚点行含 %d 个版本标签（期望恰 1，多标签请手工消歧）: %r\n"
+                             % (name, tag_count, lines[i].strip()[:90]))
+            return 1
         new_line, n = _TAG_RE.subn(version, lines[i])
         if n == 0:
             sys.stderr.write("fail-closed：%s 锚点行无版本标签: %r\n" % (name, lines[i]))

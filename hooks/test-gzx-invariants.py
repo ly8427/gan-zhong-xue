@@ -338,7 +338,8 @@ def test_capture_multi_commit():
               "got %d rows: %r" % (len(rows), shas))
         check("D8 两条正是两个仓库的 HEAD", shas == sorted([head_a, head_b]),
               "got=%r want=%r" % (shas, sorted([head_a, head_b])))
-        check("D8 候选条目数 == 上下文命中数（2==2）", len(rows) == 2)
+        # 「候选条目数 == 上下文命中数」由上行 len(rows)==2 与 HEAD 匹配共同承载（rev3 B1 验收句），
+        # 不再单列同条件断言（冷agent L7：零增量重复）。
         check("D8 成功路径无诊断 stderr", r.stderr == b"", repr(r.stderr[:120]))
         # 幂等：重放同一事件，去重键 (sha,event) 保证不增行
         r2 = subprocess.run([sys.executable, CAPTURE], env=env, input=ev.encode(),

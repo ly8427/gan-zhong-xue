@@ -33,14 +33,10 @@ except ImportError:
     lock_append = None
 
 # board #130 rev3 B2：shell 词法底座单一来源（hooks/gzx_shell_lexer.py，叶子模块）。
-# capture 的整段切词从叶子模块取；守卫的判定层词法（Token/引号栈）留在本文件，
-# 但叶子模块的复合操作符表必须被本文件 _OPS 最长匹配覆盖（selftest 漂移钉）——
-# 两侧清单从此漂移即红。capture 禁止 import 本文件（守卫模块级状态不进捕获热路径）。
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-try:
-    from gzx_shell_lexer import _GLUED_COMPOUND as _LEAF_GLUED_COMPOUND
-except ImportError:
-    _LEAF_GLUED_COMPOUND = ()
+# capture 的整段切词从叶子模块取；守卫的判定层词法（Token/引号栈）留在本文件。
+# 两侧复合操作符表的漂移由 test-gzx-invariants.test_b2_lexer_drift_pin 钉住
+# （叶子 _GLUED_COMPOUND ⊆ 本文件 _OPS——守卫侧不持该表副本，漂移即红）。
+# capture 禁止 import 本文件（守卫模块级状态不进捕获热路径）。
 
 GZX_DIR = os.environ.get("GZX_DIR", os.path.expanduser("~/.gan-zhong-xue"))
 PROTECTED_DIR_MARK = ".gan-zhong-xue"     # 运行时数据目录标记（含前导点，不误伤仓库/技能名）

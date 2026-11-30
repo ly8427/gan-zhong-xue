@@ -27,11 +27,25 @@ except ImportError:
 
 # board #130 rev3 B2：shell 词法底座单一来源（hooks/gzx_shell_lexer.py，叶子模块）。
 # capture 不 import 守卫（守卫模块级状态不进捕获热路径）；本文件只从叶子模块取词法。
+# L2（冷agent PR#8）：导入带回退——capture 定位是零打扰，部署副本缺叶子文件时
+# 静默停用（_LEX_OK=False → _lex 返回 None → 事件全部跳过），绝不因缺文件崩 hook。
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gzx_shell_lexer import (
-    _CMD_SEPARATORS, _SHELL_RESERVED, _REDIRECT_OPS, _ALL_BOUNDARIES,
-    split_glued_punct as _split_glued_punct, lex_words as _lex_shared,
-)
+try:
+    from gzx_shell_lexer import (
+        _CMD_SEPARATORS, _SHELL_RESERVED, _REDIRECT_OPS, _ALL_BOUNDARIES,
+        split_glued_punct as _split_glued_punct, lex_words as _lex_shared,
+    )
+    _LEX_OK = True
+except ImportError:
+    # 叶子模块缺失（部署副本不完整）：capture 零打扰定位下静默停用——
+    # _lex 返回 None ⇒ 所有事件跳过，绝不崩 hook（与 lock_append 缺失同款降级）。
+    _CMD_SEPARATORS = set()
+    _SHELL_RESERVED = set()
+    _REDIRECT_OPS = set()
+    _ALL_BOUNDARIES = set()
+    _split_glued_punct = lambda tok: [tok] if tok else []
+    _lex_shared = lambda cmd: None
+    _LEX_OK = False
 
 # git commit 成功输出标记：支持 [main abc1234]、[main (root-commit) abc1234]、
 # [detached HEAD abc1234] 等形态。
@@ -365,27 +379,34 @@ def main():
 
             data = (row + "\n").encode()
             _dbg("writer unique=%s" % (lock_append_commit_unique is not None))
-            if lock_append_commit_unique is not None:
-                rc, msg = lock_append_commit_unique(GZX_DIR, data)
-                if rc != 0:
-                    # board #130 rev3 B1：返回码必须检查，失败留诊断行（不静默吞）
-                    _dbg("write FAILED rc=%s msg=%s sha=%s" % (rc, msg, sha[:12]))
-                    sys.stderr.write(
-                        "[gzx-capture] candidates 写入失败 rc=%s (%s) sha=%s\n"
-                        % (rc, msg, sha[:12]))
+            try:
+                if lock_append_commit_unique is not None:
+                    rc, msg = lock_append_commit_unique(GZX_DIR, data)
+                    if rc != 0:
+                        # board #130 rev3 B1：返回码必须检查，失败留诊断行（不静默吞）
+                        _dbg("write FAILED rc=%s msg=%s sha=%s" % (rc, msg, sha[:12]))
+                        sys.stderr.write(
+                            "[gzx-capture] candidates 写入失败 rc=%s (%s) sha=%s\n"
+                            % (rc, msg, sha[:12]))
+                    else:
+                        written += 1
                 else:
-                    written += 1
-            else:
-                core = _core_path()
-                proc = subprocess.run([sys.executable, core, "candidates"], input=data,
-                                      capture_output=True, timeout=20)
-                if proc.returncode != 0:
-                    _dbg("subprocess write FAILED rc=%s sha=%s" % (proc.returncode, sha[:12]))
-                    sys.stderr.write(
-                        "[gzx-capture] candidates 写入失败 rc=%s sha=%s\n"
-                        % (proc.returncode, sha[:12]))
-                else:
-                    written += 1
+                    core = _core_path()
+                    proc = subprocess.run([sys.executable, core, "candidates"], input=data,
+                                          capture_output=True, timeout=20)
+                    if proc.returncode != 0:
+                        _dbg("subprocess write FAILED rc=%s sha=%s" % (proc.returncode, sha[:12]))
+                        sys.stderr.write(
+                            "[gzx-capture] candidates 写入失败 rc=%s sha=%s\n"
+                            % (proc.returncode, sha[:12]))
+                    else:
+                        written += 1
+            except Exception as _werr:
+                # L5（冷agent PR#8）：写路径的硬异常（如 GZX_DIR 不可用导致 makedirs
+                # 失败）也要留诊断，不得落进外层静默 except。
+                _dbg("write EXCEPTION %r sha=%s" % (_werr, sha[:12]))
+                sys.stderr.write("[gzx-capture] candidates 写入异常 %r sha=%s\n"
+                                 % (_werr, sha[:12]))
         _dbg("records written=%d/%d" % (written, len(matched)))
     except Exception:
         if os.environ.get("RG_CAPTURE_DEBUG"):

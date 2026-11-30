@@ -51,7 +51,13 @@ def split_glued_punct(tok):
 
 def lex_words(cmd):
     """shell 切词（posix：引号内不外泄成结构符），并接回被切开的冒号。
-    返回词元字符串列表；不可解析返回 None。"""
+    返回词元字符串列表；不可解析返回 None。
+
+    已知语义偏差（L3，冷agent PR#8）：冒号接回**不检查原始空白**——shlex 切词后
+    空白信息已丢，`echo a: b` 会被并成 `['echo', 'a:b']`（真 bash 是两个参数）。
+    这是从 capture 原实现原样迁入的既有行为：capture 只按 head 词判 git commit，
+    从无现实命中；但**不要把本函数复用到依赖参数边界的场景**（守卫判定层用的是
+    自己的 Token 词法，不用这里）。"""
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars="();<>|&\n")
         lex.whitespace_split = False
