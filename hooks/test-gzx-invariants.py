@@ -297,6 +297,71 @@ def test_capture_dedup():
         check("C9 测试自身的临时目录已清干净（含只读 .git/objects）", not left, repr(left))
 
 
+def test_capture_multi_commit():
+    """board #130 rev3 B1 / DEBT D8：一条 Bash 事件内多次 commit，candidates.jsonl
+    各记一条（旧版只记最后匹配上下文的一条）。场景 = 两个仓库：`( cd repoA && git
+    commit ); git commit`（外层在 repoB），标记两条、上下文命中两个 ⇒ 恰两条记录；
+    候选条目数 == 上下文命中数。另钉返回码面：所有标记可核时无诊断 stderr。"""
+    d = tempfile.mkdtemp(prefix="gzx-cap-")
+    repo_a = tempfile.mkdtemp(prefix="gzx-capA-")
+    repo_b = tempfile.mkdtemp(prefix="gzx-capB-")
+    try:
+        def mkrepo(repo, fname, msg):
+            def git(*args):
+                return subprocess.run(["git", "-C", repo] + list(args),
+                                      capture_output=True, timeout=30)
+            git("init", "-q")
+            git("config", "user.email", "t@example.invalid")
+            git("config", "user.name", "t")
+            with open(os.path.join(repo, fname), "w", encoding="utf-8") as f:
+                f.write(fname + "\n")
+            git("add", fname)
+            git("commit", "-q", "-m", msg)
+            return subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"],
+                                  capture_output=True, timeout=30
+                                  ).stdout.decode().strip()
+
+        head_a = mkrepo(repo_a, "a.txt", "cA")
+        head_b = mkrepo(repo_b, "b.txt", "cB")
+        cmd = "( cd '%s' && git commit -m cA ); git commit -m cB" % repo_a.replace("'", "'\\''")
+        ev = json.dumps({
+            "tool_name": "Bash",
+            "tool_input": {"command": cmd},
+            "cwd": repo_b,
+            # 两个标记（bash 真跑会各产一条；这里按输出契约直接给两条真短 sha）
+            "tool_response": {"output": "[main %s] cA\n[main %s] cB"
+                              % (head_a[:7], head_b[:7])},
+        })
+        env = dict(os.environ, GZX_DIR=d)
+        r = subprocess.run([sys.executable, CAPTURE], env=env, input=ev.encode(),
+                           capture_output=True, timeout=60)
+        cand = os.path.join(d, "candidates.jsonl")
+        rows = []
+        if os.path.exists(cand):
+            with open(cand, encoding="utf-8") as f:
+                rows = [json.loads(l) for l in f if l.strip()]
+        shas = sorted(row.get("sha", "") for row in rows)
+        check("D8 双仓库双提交：事件退出 0", r.returncode == 0)
+        check("D8 candidates.jsonl 出现两条 sha（各记一条）", len(rows) == 2,
+              "got %d rows: %r" % (len(rows), shas))
+        check("D8 两条正是两个仓库的 HEAD", shas == sorted([head_a, head_b]),
+              "got=%r want=%r" % (shas, sorted([head_a, head_b])))
+        check("D8 候选条目数 == 上下文命中数（2==2）", len(rows) == 2)
+        check("D8 成功路径无诊断 stderr", r.stderr == b"", repr(r.stderr[:120]))
+        # 幂等：重放同一事件，去重键 (sha,event) 保证不增行
+        r2 = subprocess.run([sys.executable, CAPTURE], env=env, input=ev.encode(),
+                            capture_output=True, timeout=60)
+        rows2 = []
+        if os.path.exists(cand):
+            with open(cand, encoding="utf-8") as f:
+                rows2 = [json.loads(l) for l in f if l.strip()]
+        check("D8 重放去重：行数仍 2", r2.returncode == 0 and len(rows2) == 2,
+              "got %d" % len(rows2))
+    finally:
+        left = [p for p in (d, repo_a, repo_b) if not _rmtree(p)]
+        check("D8 测试自身的临时目录已清干净", not left, repr(left))
+
+
 def _load_capture_module():
     import importlib.util as _iu
     spec = _iu.spec_from_file_location("gzx_capture_for_test", CAPTURE)
@@ -1036,6 +1101,7 @@ def main():
     test_cli_and_divergence()
     test_divergence_truncation()
     test_capture_dedup()
+    test_capture_multi_commit()
     test_capture_special_cases()
     test_commit_command_recognition()
     test_capture_exception_silent_by_default()
