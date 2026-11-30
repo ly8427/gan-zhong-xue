@@ -95,22 +95,13 @@ def main():
 
 
 def _find_bash():
-    """跨平台探测可用 bash：POSIX 直接用系统 bash；Windows 优先找 Git Bash（避开 WSL）。"""
-    if os.name != "nt":
-        return shutil.which("bash")
-    for cand in (r"C:\Program Files\Git\bin\bash.exe",
-                 r"C:\Program Files\Git\usr\bin\bash.exe"):
-        if os.path.exists(cand):
-            return cand
-    b = shutil.which("bash")
-    if b:
-        try:
-            r = subprocess.run([b, "-c", "uname -s"], capture_output=True, timeout=15)
-            if b"MINGW" in r.stdout or b"MSYS" in r.stdout:
-                return b
-        except Exception:
-            pass
-    return None
+    """跨平台探测可用 bash：共享实现 = gzx_lock_append.find_git_bash
+    （board #130 rev3 C3：本侧此前写死 Git Bash 安装位清单，与 CLI 侧探测有
+    漂移风险——单一来源）。core 的模块级导入在 _run 内部（:315 附近），
+    本函数自带导入，不依赖先后顺序。"""
+    sys.path.insert(0, SKILL_DIR)
+    import gzx_lock_append as _lock_mod
+    return _lock_mod.find_git_bash()
 
 
 def _run(work):
