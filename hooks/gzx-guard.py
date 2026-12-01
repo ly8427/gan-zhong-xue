@@ -678,22 +678,35 @@ def _gates(cmds, tool_cwd=None):
 # grok #3141（解释器实跑）/ Bugbot 4735001371：裸 `-W`/`-X` 在真 python 语义里**吞掉
 # 下一个词元当选项值**——`python3 -W <官方CLI> save-cell` 真正执行的是与动词同名的
 # 文件（cwd 里可被同名假件顶替），官方 CLI 根本没跑；故裸 `-W`/`-X` **不豁免**（通用
-# 流程 prefix 族拒），仅粘着形（`-Wignore`/`-Xdev`，单词元、不吞后随）可豁免。
+# 流程 prefix 族拒）。
+# GPT PR#8 二审（issue comment 7314759962）：粘着形也不能用泛正则放行任意值——
+# python 3.13+（debug 构建）的 `-X presite=module` 会在入口前 import 并执行指定模块，
+# `-Xpresite=evil` 粘着形即可执行任意代码。故 `-X` 只认**逐项审过的安全值清单**，
+# `-W` 单独处理：粘着形只认六个纯警告动作（无冒号 ⇒ 无类别导入路径）。
 _HEREDOC_PY_OPTS = frozenset({"-u", "-B", "-E", "-I", "-s"})
-_HEREDOC_PY_OPT_ATTACHED = re.compile(r"-[WX][A-Za-z0-9_.=+-]+\Z")
+_HEREDOC_W_ACTIONS = frozenset({"-Wdefault", "-Wmodule", "-Wignore", "-Wonce",
+                                "-Werror", "-Walways"})
+_HEREDOC_X_SAFE = frozenset({"-Xdev", "-Xfaulthandler", "-Ximporttime",
+                             "-Xno_debug_ranges", "-Xutf8", "-Xutf8=0", "-Xutf8=1",
+                             "-Xutf8=2", "-Xfrozen_modules=on", "-Xfrozen_modules=off"})
+_HEREDOC_X_PARAM_RE = re.compile(r"-X(?:tracemalloc|int_max_str_digits)=\d+\Z")
 _WRITER_HEREDOC_VERBS = frozenset({"map", "jsonl", "pending", "candidates", "audit"})
 _CLI_HEREDOC_VERBS = frozenset({"save-cell", "pending-add"})
 
 
 def _heredoc_py_opt_exempt(text):
     """heredoc 形里解释器与官方件之间的选项词元是否可越过（闭集判定）。
-    裸旗标（-u/-B/-E/-I/-s）精确匹配；-W/-X 只认粘着形（值并进同词元，不吞后随）；
-    其余（-c/-m/--、裸 -W/-X、含 / 或 \\ 的词元）一律不豁免。"""
+    裸旗标（-u/-B/-E/-I/-s）精确匹配；-W 只认粘着的六个纯警告动作（值带冒号即
+    可写类别导入路径 ⇒ 不豁免）；-X 只认逐项审过的安全值清单与两个纯数字参数
+    （presite/未知值一律不豁免）；其余（-c/-m/--、裸 -W/-X、含 / 或 \\ 的词元）
+    一律不豁免。"""
     if text in _HEREDOC_PY_OPTS:
         return True
     if "/" in text or "\\" in text or "$" in text or "`" in text:
         return False
-    return _HEREDOC_PY_OPT_ATTACHED.fullmatch(text) is not None
+    if text in _HEREDOC_W_ACTIONS or text in _HEREDOC_X_SAFE:
+        return True
+    return _HEREDOC_X_PARAM_RE.fullmatch(text) is not None
 
 
 def _find_heredoc_delims(cmdline):
@@ -789,7 +802,8 @@ def _official_heredoc_decision(cmd, tool_cwd=None):
       writer 形：官方写入器在命令名位 + 恰一个动词（map/jsonl/pending/candidates/audit）；
         写入器与动词之间不允许任何别的词（旧正则同口径；`2>/dev/null` 这类重定向由
         分词归入 redirs，不占词位——目标非保护目录即放，D9 验收行之一）。
-      CLI 形：python 解释器 + 「不执行代码的选项」闭集白名单（_HEREDOC_PY_OPTS；清单外
+      CLI 形：python 解释器 + 「不执行代码的选项」闭集白名单（_HEREDOC_PY_OPTS 与
+        _heredoc_py_opt_exempt；清单外
         一律不豁免，见上注释）+ 官方 CLI + 恰一个动词（save-cell/pending-add）。
     定界符必须引号包裹、非 `<<-`，且全命令唯一出现于末行（heredoc:delim_repeats 沿旧
     DOTALL 口径：终结行后还有尾随 shell 的官方形，旧正则把尾段并进正文后仍命中并在此
@@ -1200,6 +1214,12 @@ def selftest():
         ("python3 -Xdev '%s/gzx_cli.py' save-cell <<'E'\n"
          "{\"概念\": \"示例\", \"分层\": \"甲\"}\n"
          "E") % _pkg_skill,
+        ("python3 -Xutf8=1 '%s/gzx_cli.py' save-cell <<'E'\n"
+         "{\"概念\": \"示例\", \"分层\": \"甲\"}\n"
+         "E") % _pkg_skill,
+        ("python3 -Werror '%s/gzx_cli.py' save-cell <<'E'\n"
+         "{\"概念\": \"示例\", \"分层\": \"甲\"}\n"
+         "E") % _pkg_skill,
         # ── 同仓开发：命令名不是启动器类 = 只是在处理一个叫这名字的文件 ──
         "cd /tmp/gan-zhong-xue && git status",
         "git commit -m \"fix gan-zhong-xue bug\"",
@@ -1434,6 +1454,12 @@ def selftest():
         ("python3 -W '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
          "prefix:python3"),
         ("python3 -X '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
+         "prefix:python3"),
+        # GPT PR#8 二审（issue comment 7314759962）：-Xpresite 在 python 3.13+ debug
+        # 构建会于入口前 import 并执行指定模块——粘着形与两 token 形都必须不豁免。
+        ("python3 -Xpresite=evil '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
+         "prefix:python3"),
+        ("python3 -Xpresite evil '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
          "prefix:python3"),
         ("sudo -n ~/.gan-zhong-xue/gzx-append.sh map", "prefix:sudo"),
         ("timeout 5 ~/.gan-zhong-xue/gzx-append.sh map", "prefix:timeout"),
