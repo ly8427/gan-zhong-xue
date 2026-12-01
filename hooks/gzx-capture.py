@@ -25,6 +25,28 @@ except ImportError:
     lock_append_commit_unique = None
     _normalize_dir = None
 
+# board #130 rev3 B2：shell 词法底座单一来源（hooks/gzx_shell_lexer.py，叶子模块）。
+# capture 不 import 守卫（守卫模块级状态不进捕获热路径）；本文件只从叶子模块取词法。
+# L2（冷agent PR#8）：导入带回退——capture 定位是零打扰，部署副本缺叶子文件时
+# 静默停用（_LEX_OK=False → _lex 返回 None → 事件全部跳过），绝不因缺文件崩 hook。
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    from gzx_shell_lexer import (
+        _CMD_SEPARATORS, _SHELL_RESERVED, _REDIRECT_OPS, _ALL_BOUNDARIES,
+        split_glued_punct as _split_glued_punct, lex_words as _lex_shared,
+    )
+    _LEX_OK = True
+except ImportError:
+    # 叶子模块缺失（部署副本不完整）：capture 零打扰定位下静默停用——
+    # _lex 返回 None ⇒ 所有事件跳过，绝不崩 hook（与 lock_append 缺失同款降级）。
+    _CMD_SEPARATORS = set()
+    _SHELL_RESERVED = set()
+    _REDIRECT_OPS = set()
+    _ALL_BOUNDARIES = set()
+    _split_glued_punct = lambda tok: [tok] if tok else []
+    _lex_shared = lambda cmd: None
+    _LEX_OK = False
+
 # git commit 成功输出标记：支持 [main abc1234]、[main (root-commit) abc1234]、
 # [detached HEAD abc1234] 等形态。
 _COMMIT_OK_RE = re.compile(r"\[[^\]]+\s+([0-9a-f]{7,40})\]")
@@ -48,68 +70,12 @@ def _extract_committed_sha(text):
 
 
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_CMD_SEPARATORS = {"&&", "||", "|", "|&", ";", ";;", "&", "\n", "(", ")", "{", "}"}
-_SHELL_RESERVED = {"if", "then", "else", "elif", "fi", "for", "while", "until", "do",
-                   "done", "case", "esac", "in", "function", "time", "!", "{", "}",
-                   "[[", "]]", "coproc", "select"}
-_REDIRECT_OPS = {">", ">>", "<", ">|", "<&", ">&", "&>", "&>>", "<>"}
-_ALL_BOUNDARIES = _CMD_SEPARATORS | _SHELL_RESERVED | _REDIRECT_OPS
-_PUNCT_SET = set("();<>|&\n")
-# 全标点粘连词元的拆分表：已知复合操作符最长匹配，其余拆单字符。
-# `);` 粘连是 punctuation_chars 把连续标点并成单 token 的第三次现形
-# （grok #3054/#3059、dsh #3055 §5-4）：`( cd x && git commit ); git commit`
-# 的外层 commit 因 `);` 不在分隔符集而漏捕获。
-_GLUED_COMPOUND = ("&&", "||", "|&", "&>>", "&>", ">>", ">|", "<>", ">&",
-                   "<<<", "<<", ";;")
-
-
-def _split_glued_punct(tok):
-    """全标点词元 → 复合操作符最长匹配 + 单字符；含非标点字符的词元原样返回。"""
-    if tok in _ALL_BOUNDARIES:
-        return [tok]
-    if not tok or any(c not in _PUNCT_SET for c in tok):
-        return [tok]
-    out = []
-    i = 0
-    while i < len(tok):
-        for op in _GLUED_COMPOUND:
-            if tok.startswith(op, i):
-                out.append(op)
-                i += len(op)
-                break
-        else:
-            out.append(tok[i])
-            i += 1
-    return out
 
 
 def _lex(cmd):
-    """shell 切词（posix：引号内不外泄成结构符），并接回被切开的冒号。"""
-    try:
-        lex = shlex.shlex(cmd, posix=True, punctuation_chars="();<>|&\n")
-        lex.whitespace_split = False
-        lex.whitespace = " \t\r"
-        lex.commenters = ""
-        lex.wordchars += "$"
-        raw = list(lex)
-    except ValueError:
-        return None
-    merged = []
-    i = 0
-    n = len(raw)
-    while i < n:
-        tok = raw[i]
-        if (tok == ":" and merged and merged[-1] not in _ALL_BOUNDARIES
-                and i + 1 < n and raw[i + 1] not in _ALL_BOUNDARIES):
-            merged[-1] = merged[-1] + ":" + raw[i + 1]
-            i += 2
-            continue
-        merged.append(tok)
-        i += 1
-    final = []
-    for tok in merged:
-        final.extend(_split_glued_punct(tok))
-    return final
+    """shell 切词：单一来源在 hooks/gzx_shell_lexer.py（board #130 rev3 B2）。
+    本包装保留旧名，调用点不动。"""
+    return _lex_shared(cmd)
 
 
 def _iter_simple_commands_with_seps(cmd):
@@ -339,6 +305,13 @@ def _dbg(msg):
 
 
 def main():
+    # Windows CI/控制台可能是 cp1252：失败诊断行含中文（「写入失败」），打印即崩——
+    # 输出强制 UTF-8（与 guard selftest / 测试套件的同类修复同源）。
+    for _s in (sys.stdout, sys.stderr):
+        try:
+            _s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     try:
         raw = sys.stdin.read()
         event = json.loads(raw)
@@ -359,8 +332,10 @@ def main():
         base_cwd = event.get("cwd") or None
         contexts = _extract_git_contexts(cmd, base_cwd) or [(base_cwd, None, None)]
 
-        matched = None
-        for eff_cwd, git_dir, work_tree in reversed(contexts):
+        # board #130 rev3 B1 / DEBT D8：逐上下文匹配全部成功标记，各记一条
+        # （单事件多提交不再只记最后一条；去重键 (sha,event) 由锁内唯一化承担）。
+        matched = {}
+        for eff_cwd, git_dir, work_tree in contexts:
             git_base = ["git"]
             if git_dir:
                 git_base.extend(["--git-dir", git_dir])
@@ -372,45 +347,67 @@ def main():
                 continue
             sha = head.stdout.decode().strip()
             if any(sha.startswith(s) or s.startswith(sha[:len(s)]) for s in sha_cands):
-                matched = (sha, git_base, eff_cwd)
-                break
+                matched.setdefault(sha, (git_base, eff_cwd))
 
-        if matched is None:
+        if not matched:
             _dbg("skip: no matching HEAD across contexts")
             return
 
-        sha, git_base, eff_cwd = matched
-        _dbg("dedup-pass")
-        if _already_captured(sha):
-            _dbg("skip: dup")
-            return
+        written = 0
+        for sha, (git_base, eff_cwd) in matched.items():
+            if _already_captured(sha):
+                _dbg("skip: dup %s" % sha[:12])
+                continue
 
-        numstat = subprocess.run(
-            git_base + ["show", "--numstat", "--format=", "HEAD"], cwd=eff_cwd,
-            capture_output=True, timeout=15)
-        add = ddel = 0
-        for ln in numstat.stdout.decode(errors="replace").splitlines():
-            parts = ln.split("\t")
-            if len(parts) >= 2:
-                add += int(parts[0]) if parts[0].isdigit() else 0
-                ddel += int(parts[1]) if parts[1].isdigit() else 0
+            numstat = subprocess.run(
+                git_base + ["show", "--numstat", "--format=", sha], cwd=eff_cwd,
+                capture_output=True, timeout=15)
+            add = ddel = 0
+            for ln in numstat.stdout.decode(errors="replace").splitlines():
+                parts = ln.split("\t")
+                if len(parts) >= 2:
+                    add += int(parts[0]) if parts[0].isdigit() else 0
+                    ddel += int(parts[1]) if parts[1].isdigit() else 0
 
-        row = json.dumps({
-            "sha": sha,
-            "add": add,
-            "del": ddel,
-            "event": "commit",
-            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }, ensure_ascii=False)
+            row = json.dumps({
+                "sha": sha,
+                "add": add,
+                "del": ddel,
+                "event": "commit",
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }, ensure_ascii=False)
 
-        data = (row + "\n").encode()
-        _dbg("writer unique=%s" % (lock_append_commit_unique is not None))
-        if lock_append_commit_unique is not None:
-            lock_append_commit_unique(GZX_DIR, data)
-        else:
-            core = _core_path()
-            subprocess.run([sys.executable, core, "candidates"], input=data,
-                           capture_output=True, timeout=20)
+            data = (row + "\n").encode()
+            _dbg("writer unique=%s" % (lock_append_commit_unique is not None))
+            try:
+                if lock_append_commit_unique is not None:
+                    rc, msg = lock_append_commit_unique(GZX_DIR, data)
+                    if rc != 0:
+                        # board #130 rev3 B1：返回码必须检查，失败留诊断行（不静默吞）
+                        _dbg("write FAILED rc=%s msg=%s sha=%s" % (rc, msg, sha[:12]))
+                        sys.stderr.write(
+                            "[gzx-capture] candidates 写入失败 rc=%s (%s) sha=%s\n"
+                            % (rc, msg, sha[:12]))
+                    else:
+                        written += 1
+                else:
+                    core = _core_path()
+                    proc = subprocess.run([sys.executable, core, "candidates"], input=data,
+                                          capture_output=True, timeout=20)
+                    if proc.returncode != 0:
+                        _dbg("subprocess write FAILED rc=%s sha=%s" % (proc.returncode, sha[:12]))
+                        sys.stderr.write(
+                            "[gzx-capture] candidates 写入失败 rc=%s sha=%s\n"
+                            % (proc.returncode, sha[:12]))
+                    else:
+                        written += 1
+            except Exception as _werr:
+                # L5（冷agent PR#8）：写路径的硬异常（如 GZX_DIR 不可用导致 makedirs
+                # 失败）也要留诊断，不得落进外层静默 except。
+                _dbg("write EXCEPTION %r sha=%s" % (_werr, sha[:12]))
+                sys.stderr.write("[gzx-capture] candidates 写入异常 %r sha=%s\n"
+                                 % (_werr, sha[:12]))
+        _dbg("records written=%d/%d" % (written, len(matched)))
     except Exception:
         if os.environ.get("RG_CAPTURE_DEBUG"):
             try:

@@ -32,6 +32,12 @@ except ImportError:
         _normalize_dir = None
     lock_append = None
 
+# board #130 rev3 B2：shell 词法底座单一来源（hooks/gzx_shell_lexer.py，叶子模块）。
+# capture 的整段切词从叶子模块取；守卫的判定层词法（Token/引号栈）留在本文件。
+# 两侧复合操作符表的漂移由 test-gzx-invariants.test_b2_lexer_drift_pin 钉住
+# （叶子 _GLUED_COMPOUND ⊆ 本文件 _OPS——守卫侧不持该表副本，漂移即红）。
+# capture 禁止 import 本文件（守卫模块级状态不进捕获热路径）。
+
 GZX_DIR = os.environ.get("GZX_DIR", os.path.expanduser("~/.gan-zhong-xue"))
 PROTECTED_DIR_MARK = ".gan-zhong-xue"     # 运行时数据目录标记（含前导点，不误伤仓库/技能名）
 WRITER_MARK = "gzx-append"
@@ -267,8 +273,15 @@ def _has_ws(s):
     return any(c in " \t\r\n" for c in s)
 
 
-def _canon_path(p):
+def _canon_path(p, tool_cwd=None):
+    """规范化路径。tool_cwd = 事件负载里的工具侧 cwd（board #130 rev3 A2 / D10 cwd 臂）：
+    相对路径（不以 /、~、盘符、\\\\ 开头）按工具 cwd 为基底解析——hook 进程 cwd 与
+    Bash 工具 cwd 错位时，`./.gan-zhong-xue/gzx-append.sh` 这类相对官方写法此前会被
+    按 hook cwd 解析而误拒（D10 正文点名的失效方向）。绝对路径与 ~ 不受影响。"""
     p = os.path.expanduser(p)
+    if (tool_cwd and not os.path.isabs(p) and not p.startswith("~")
+            and not p.startswith("\\\\") and not (len(p) > 1 and p[1] == ":")):
+        p = os.path.join(tool_cwd, p)
     if _normalize_dir is not None:
         p = _normalize_dir(p)
     return os.path.normcase(os.path.realpath(p))
@@ -354,9 +367,10 @@ def _resolve_bare(name):
     return None, dot_before
 
 
-def _identity_ok(path, name):
+def _identity_ok(path, name, tool_cwd=None):
     """path 是否精确等于官方名 name 的固定位。
-    赋值前缀（W=…）先剥掉；带分隔符 / 带空白的路径按规范化路径精确相等；
+    赋值前缀（W=…）先剥掉；带分隔符 / 带空白的路径按规范化路径精确相等
+    （相对路径按工具侧 cwd 解析，见 _canon_path——board #130 rev3 A2）；
     裸写入器名只可能是**命令名**（参数位上的裸名在调用处已一律拒，见 _scan_names），
     按 PATH 解析到官方位才算数（PATH 里排在它前面的「当前目录项」会使解析不可证）；
     裸 CLI 名按当前目录解析（python 打开脚本就是相对当前目录）。"""
@@ -369,7 +383,7 @@ def _identity_ok(path, name):
     if name != CLI_FILENAME and not any(c in path for c in "/\\ \t"):
         w, dot_before = _resolve_bare(path)
         return bool(w) and not dot_before and _canon_path(w) == official
-    return _canon_path(path) == official
+    return _canon_path(path, tool_cwd) == official
 
 
 def _name_hit(text):
@@ -535,7 +549,7 @@ def _official_chunk_clean(c):
     return True
 
 
-def _scan_names(items, head, c):
+def _scan_names(items, head, c, tool_cwd=None):
     """闸三的官方名扫描：items 里任何位置的官方名都必须在固定位。
     head=本块的命令名词元（裸写入器名只在它这个位置可信）；head=None 表示扫的是 find -exec
     之后的词（那里没有可信的命令名位）。返回 (deny Decision 或 None, 是否有官方名核实通过)。"""
@@ -561,7 +575,7 @@ def _scan_names(items, head, c):
             # 时**先看当前目录再看 PATH**（python 则只看当前目录），当前目录里的同名
             # 假件会遮住 PATH 上的官方件；命令自带 PATH= 前缀时守卫也看不到那个 PATH。
             return Decision(False, "identity:" + hit[2]), passed
-        if not _identity_ok(hit[1], hit[2]):
+        if not _identity_ok(hit[1], hit[2], tool_cwd):
             return Decision(False, "identity:" + hit[2]), passed
         for k, w in enumerate(c["words"]):
             if w is t:
@@ -571,7 +585,7 @@ def _scan_names(items, head, c):
     return None, passed
 
 
-def _gates(cmds):
+def _gates(cmds, tool_cwd=None):
     """与范围无关的三道闸（进出范围两向都拦）。返回 (deny Decision 或 None, 核实过官方名的块下标集)。
     闸一：写文件的重定向目标必须字面（落盘路径由 shell 产生即不可静态证明）。
     闸二：命令名必须完全字面；命令名带空白（引号粘合，词边界不可恢复）且含官方名 ⇒ 拒。
@@ -597,7 +611,7 @@ def _gates(cmds):
                 hit = _name_hit(head.text)
                 if hit is not None and hit[0] == "payload":
                     return Decision(False, "expansion:unprovable"), official
-                if hit is not None and not _identity_ok(hit[1], hit[2]):
+                if hit is not None and not _identity_ok(hit[1], hit[2], tool_cwd):
                     return Decision(False, "identity:" + hit[2]), official
         name = _cmd_name(head.text)
         if c["assign_only"]:
@@ -633,7 +647,7 @@ def _gates(cmds):
             items, scan_head = c["toks"], head
         else:
             continue
-        d_scan, passed = _scan_names(items, scan_head, c)
+        d_scan, passed = _scan_names(items, scan_head, c, tool_cwd)
         if d_scan:
             return d_scan, official
         if passed:
@@ -654,20 +668,45 @@ def _gates(cmds):
 
 
 # ── heredoc ──
-# 官方 writer / CLI heredoc 例外（支持无引号与引号包裹的路径）：命中即进身份层。
-_HEREDOC_WRITER_RE = re.compile(
-    r"^[ \t]*(?:'[^'\n]*gzx-append\.sh'|\"[^\"\n]*gzx-append\.sh\"|\S*gzx-append\.sh)"
-    r"[ \t]+(map|jsonl|pending|candidates|audit)"
-    r"[ \t]+<<[ \t]*(['\"])([A-Za-z_][A-Za-z0-9_]*)\2\n((?:.*\n)?)\3$",
-    re.DOTALL,
-)
-_HEREDOC_CLI_RE = re.compile(
-    r"^[ \t]*(?:'[^'\n]*python3?(?:\.exe)?'|\"[^\"\n]*python3?(?:\.exe)?\"|\S*python3?(?:\.exe)?)[ \t]+"
-    r"(?:'[^'\n]*gzx_cli\.py'|\"[^\"\n]*gzx_cli\.py\"|\S*gzx_cli\.py)"
-    r"[ \t]+(save-cell|pending-add)"
-    r"[ \t]+<<[ \t]*(['\"])([A-Za-z_][A-Za-z0-9_]*)\2\n((?:.*\n)?)\3$",
-    re.DOTALL,
-)
+# 官方 writer / CLI heredoc 例外（board #130 rev3 A1 / D9：词流判定，替代两条正则触发器
+# _HEREDOC_WRITER_RE / _HEREDOC_CLI_RE）。旧正则只认「解释器与官方件之间零词」的固定拼写，
+# `python3 -u <官方CLI> save-cell <<'E'`、`<写入器> map 2>/dev/null <<'E'` 这类合法形态
+# 落回通用流程被误拒。词流判定下，「可越过」的是**闭集**白名单——
+# dsh #3129 §1：照字面「选项天然可越过」会放开 `-c` 载荷的任意代码执行，故
+#   * `-c` / `-m` / `--` / 任何含 `/` 或 `\` 的词元一律不豁免（走通用流程 = 现状 prefix 族拒）；
+#   * 白名单只收「不执行代码」的解释器选项，改动须评审可见。
+# grok #3141（解释器实跑）/ Bugbot 4735001371：裸 `-W`/`-X` 在真 python 语义里**吞掉
+# 下一个词元当选项值**——`python3 -W <官方CLI> save-cell` 真正执行的是与动词同名的
+# 文件（cwd 里可被同名假件顶替），官方 CLI 根本没跑；故裸 `-W`/`-X` **不豁免**（通用
+# 流程 prefix 族拒）。
+# GPT PR#8 二审（issue comment 7314759962）：粘着形也不能用泛正则放行任意值——
+# python 3.13+（debug 构建）的 `-X presite=module` 会在入口前 import 并执行指定模块，
+# `-Xpresite=evil` 粘着形即可执行任意代码。故 `-X` 只认**逐项审过的安全值清单**，
+# `-W` 单独处理：粘着形只认六个纯警告动作（无冒号 ⇒ 无类别导入路径）。
+_HEREDOC_PY_OPTS = frozenset({"-u", "-B", "-E", "-I", "-s"})
+_HEREDOC_W_ACTIONS = frozenset({"-Wdefault", "-Wmodule", "-Wignore", "-Wonce",
+                                "-Werror", "-Walways"})
+_HEREDOC_X_SAFE = frozenset({"-Xdev", "-Xfaulthandler", "-Ximporttime",
+                             "-Xno_debug_ranges", "-Xutf8", "-Xutf8=0", "-Xutf8=1",
+                             "-Xutf8=2", "-Xfrozen_modules=on", "-Xfrozen_modules=off"})
+_HEREDOC_X_PARAM_RE = re.compile(r"-X(?:tracemalloc|int_max_str_digits)=\d+\Z")
+_WRITER_HEREDOC_VERBS = frozenset({"map", "jsonl", "pending", "candidates", "audit"})
+_CLI_HEREDOC_VERBS = frozenset({"save-cell", "pending-add"})
+
+
+def _heredoc_py_opt_exempt(text):
+    """heredoc 形里解释器与官方件之间的选项词元是否可越过（闭集判定）。
+    裸旗标（-u/-B/-E/-I/-s）精确匹配；-W 只认粘着的六个纯警告动作（值带冒号即
+    可写类别导入路径 ⇒ 不豁免）；-X 只认逐项审过的安全值清单与两个纯数字参数
+    （presite/未知值一律不豁免）；其余（-c/-m/--、裸 -W/-X、含 / 或 \\ 的词元）
+    一律不豁免。"""
+    if text in _HEREDOC_PY_OPTS:
+        return True
+    if "/" in text or "\\" in text or "$" in text or "`" in text:
+        return False
+    if text in _HEREDOC_W_ACTIONS or text in _HEREDOC_X_SAFE:
+        return True
+    return _HEREDOC_X_PARAM_RE.fullmatch(text) is not None
 
 
 def _find_heredoc_delims(cmdline):
@@ -754,47 +793,101 @@ def _strip_heredocs(cmd):
     return cmdline, bodies, "ok"
 
 
-def _check_heredoc_first_line(cmd, delim, body, is_cli=False):
-    """官方 writer / CLI heredoc 例外：定界符唯一且末行、首行恰一个 <<、无结构符、
-    重定向不落数据目录，且命令名确是官方件（解析路径精确相等）。"""
-    lines = cmd.split("\n")
-    if lines and lines[-1] == "":
-        lines = lines[:-1]
-    lines = [l.rstrip("\r") for l in lines]
-    if [i for i, l in enumerate(lines) if l == delim] != [len(lines) - 1]:
-        return Decision(False, "heredoc:delim_repeats")
-    toks, err = _lex(lines[0])
+def _official_heredoc_decision(cmd, tool_cwd=None):
+    """官方 writer / CLI heredoc 例外：词流判定首行形状（替代旧正则的整串匹配）。
+    返回 Decision（allow = 例外放行 / deny = heredoc:*_identity、heredoc:delim_repeats）
+    或 None（首行不是官方形 ⇒ 调用方走通用流程，语义与旧正则不匹配时一致）。
+
+    形状（单一命令块、恰一个引号包裹的 `<<`、无结构符、无命令替换）：
+      writer 形：官方写入器在命令名位 + 恰一个动词（map/jsonl/pending/candidates/audit）；
+        写入器与动词之间不允许任何别的词（旧正则同口径；`2>/dev/null` 这类重定向由
+        分词归入 redirs，不占词位——目标非保护目录即放，D9 验收行之一）。
+      CLI 形：python 解释器 + 「不执行代码的选项」闭集白名单（_HEREDOC_PY_OPTS 与
+        _heredoc_py_opt_exempt；清单外
+        一律不豁免，见上注释）+ 官方 CLI + 恰一个动词（save-cell/pending-add）。
+    定界符必须引号包裹、非 `<<-`，且全命令唯一出现于末行（heredoc:delim_repeats 沿旧
+    DOTALL 口径：终结行后还有尾随 shell 的官方形，旧正则把尾段并进正文后仍命中并在此
+    拒——本判定按同一口径检查；含 \\r 变体，G13/G14 钉在案）。
+    身份不过 ⇒ heredoc:writer_identity / heredoc:cli_identity 拒（假件 heredoc 必拒，
+    与旧正则同；通用流程对「形状合、身份过、白名单破」的组合给 prefix 族拒，dsh #3129 §1 表）。"""
+    first = cmd.split("\n", 1)[0]
+    starts = _find_heredoc_delims(first)
+    if len(starts) != 1:
+        return None
+    chomp, delim, raw = starts[0]
+    if chomp or raw[:1] not in ("'", '"'):
+        return None            # 旧正则只认引号包裹定界符；<<- / 裸定界符 ⇒ 通用流程
+    toks, err = _lex(first)
+    if err:
+        return None
     hd = [t for t in toks if t.kind == "o" and t.text in ("<<", "<<-", "<<<")]
-    if err or len(hd) != 1 or hd[0].text != "<<":
-        return Decision(False, "heredoc:operator")
+    if len(hd) != 1 or hd[0].text != "<<":
+        return None
     for t in toks:
-        if t.kind == "o":
-            if t.text in _STRUCT_OPS:
-                return Decision(False, _structure_rule(t.text))
-        elif t.subst:
-            return Decision(False, "structure:" + ("$(" if "$(" in t.text else "`"))
+        if t.kind == "o" and t.text in _STRUCT_OPS:
+            return None
+        if t.subst:
+            return None
     cmds = _parse_chunks(toks)
     if len(cmds) != 1:
-        return Decision(False, "heredoc:operator")
+        return None
     c = cmds[0]
     for op, tgt in _output_targets(c["redirs"]):
-        if tgt is None:
-            return Decision(False, "redirect:missing-target")
-        if _is_protected(tgt):
-            return Decision(False, "redirect-to-protected:" + op)
+        if tgt is None or _is_protected(tgt):
+            return None        # 通用流程给出 redirect:missing-target / redirect-to-protected:op
+    words = c["words"]
     head = c["head"]
-    if is_cli:
-        ok = (head is not None and _is_py_name(_cmd_name(head.text))
-              and any(_name_hit(t.text) == ("path", t.text, CLI_FILENAME)
-                      and _identity_ok(t.text, CLI_FILENAME) for t in c["words"]))
-        if not ok:
+    if head is None or not words:
+        return None
+    is_cli = _is_py_name(_cmd_name(head.text))
+    if not is_cli:
+        # writer 形：head 即官方写入器（命令名位），其后恰一个动词
+        hit = _name_hit(head.text)
+        if not (hit and hit[0] == "path" and hit[2] in _WRITER_BASENAMES):
+            return None        # bash 包裹等形态不属官方 heredoc（旧正则同；通用流程拒）
+        if not _identity_ok(hit[1], hit[2], tool_cwd):
+            return Decision(False, "heredoc:writer_identity")
+        if len(words) != 2:
+            return None
+        verb = words[1].text
+        if (words[1] is head or verb not in _WRITER_HEREDOC_VERBS
+                or words[1].subst or _has_expansion(verb)
+                or "/" in verb or "\\" in verb):
+            return None
+        rule = "writer-heredoc"
+    else:
+        # CLI 形：python 解释器 + 闭集白名单选项 + 官方 CLI + 恰一个动词
+        idx = None
+        for i, t in enumerate(words):
+            if i == 0:
+                continue
+            hit = _name_hit(t.text)
+            if hit and hit[0] == "path" and hit[2] == CLI_FILENAME:
+                idx = i
+                break
+        if idx is None or idx + 1 != len(words) - 1:
+            return None
+        for t in words[1:idx]:
+            if t.subst or not _heredoc_py_opt_exempt(t.text):
+                return None    # 闭集之外 ⇒ 不豁免 ⇒ 通用流程（prefix 族拒，dsh #3129 §1 表）
+        if not _identity_ok(words[idx].text, CLI_FILENAME, tool_cwd):
             return Decision(False, "heredoc:cli_identity")
-        return Decision(True, "cli-heredoc:%dB" % len(body.encode("utf-8")))
-    hit = _name_hit(head.text) if head is not None else None
-    if not (hit and hit[0] == "path" and hit[2] in _WRITER_BASENAMES
-            and _identity_ok(hit[1], hit[2])):
-        return Decision(False, "heredoc:writer_identity")
-    return Decision(True, "writer-heredoc:%dB" % len(body.encode("utf-8")))
+        verb = words[-1].text
+        if (verb not in _CLI_HEREDOC_VERBS or _has_expansion(verb)
+                or "/" in verb or "\\" in verb):
+            return None
+        rule = "cli-heredoc"
+    # 定界符必须恰为末行（旧 DOTALL 正则 `(?:.*\n)?\3$` 的命中条件：末行 == 定界符，
+    # 命令以换行结尾时 $ 在尾换行前匹配）；末行不是定界符 ⇒ 旧正则不匹配 ⇒ 通用流程。
+    raw_lines = cmd.split("\n")
+    probe = raw_lines[:-1] if raw_lines and raw_lines[-1] == "" else raw_lines
+    probe = [l.rstrip("\r") for l in probe]
+    if not probe or probe[-1] != delim:
+        return None            # 通用流程（structure:\n 等，与旧匹配失败路径一致）
+    if [i for i, l in enumerate(probe) if l == delim] != [len(probe) - 1]:
+        return Decision(False, "heredoc:delim_repeats")
+    body_b = "".join(l + "\n" for l in raw_lines[1:len(probe) - 1]).encode("utf-8")
+    return Decision(True, rule + ":%dB" % len(body_b))
 
 
 _BOOTSTRAP_SRC_NAMES = {"gzx-append.sh", "gzx_lock_append.py"}
@@ -841,11 +934,14 @@ def _seg_is_bootstrap(head, args):
     return False
 
 
-def classify(cmd):
+def classify(cmd, tool_cwd=None):
     """对一条 Bash 命令做守卫判定。返回 Decision。纯函数，便于测试。
+    tool_cwd = 事件负载里的工具侧 cwd（board #130 rev3 A2 / D10 cwd 臂）：
+    相对路径的官方件身份按它解析（见 _canon_path）；None = 按 hook 进程 cwd（旧行为）。
 
-    流序（board #129 收敛共识）：
-    0. 官方 writer / CLI heredoc 例外 → 身份层（与基线一致，先于一切）；
+    流序（board #129 收敛共识；第 0 步随 #130 rev3 A1 改为词流判定）：
+    0. 官方 writer / CLI heredoc 例外：首行形状经词流判定进身份层
+       （_official_heredoc_decision；假件 heredoc 必拒）；
     1. heredoc 正文剥离（正文是数据不是 shell，判定只看命令行）；剥不动 ⇒ 拒；
     2. 分词（一遍扫出词与操作符）；失败 ⇒ structure:unparseable（默认拒）；
     3. 与范围无关的三道闸（_gates）：重定向目标字面 / 命令名字面 /
@@ -853,14 +949,12 @@ def classify(cmd):
     4. 范围门：词里引用数据目录 ∨ heredoc 正文含标记 ∨ 启动器命令里出现已核实的官方名；
     5. 范围外 ⇒ 放行 out-of-scope；
     6. 范围内：结构符 / 命令替换 / 重定向落数据目录 / 逐命令块前缀检查，与基线同序。"""
-    # 0. 官方 writer / CLI heredoc 语法必须进入身份层检验（即使正文不含保护目录字样，假写入器也必拒）
-    m = _HEREDOC_WRITER_RE.match(cmd)
-    if m:
-        return _check_heredoc_first_line(cmd, m.group(3), m.group(4), is_cli=False)
-
-    mc = _HEREDOC_CLI_RE.match(cmd)
-    if mc:
-        return _check_heredoc_first_line(cmd, mc.group(3), mc.group(4), is_cli=True)
+    # 0. 官方 writer / CLI heredoc 例外：词流判定 + 身份层（假件 heredoc 必拒；
+    #    位置先于剥离，与旧正则同——终结行后带尾随 shell 的官方形也在此就地判）
+    if "\n" in cmd and "<<" in cmd:
+        d = _official_heredoc_decision(cmd, tool_cwd=tool_cwd)
+        if d is not None:
+            return d
 
     # 1. heredoc 正文剥离
     bodies = []
@@ -880,7 +974,7 @@ def classify(cmd):
     cmds = _parse_chunks(toks)
 
     # 3. 与范围无关的三道闸
-    d_gate, official = _gates(cmds)
+    d_gate, official = _gates(cmds, tool_cwd)
     if d_gate:
         return d_gate
 
@@ -939,7 +1033,7 @@ def classify(cmd):
         return Decision(False, "prefix:" + _basename(head.text))
 
     # 7. 非官方 heredoc（范围内）一律拒：正文是数据不是 shell，不可静态审计；
-    #    官方 writer / CLI 形态已在第 0 步进身份层。
+    #    官方 writer / CLI 形态已在 1.5 步进身份层。
     if has_heredoc:
         return Decision(False, "structure:heredoc")
 
@@ -987,7 +1081,8 @@ def _handle(event):
     tool = event.get("tool_name", "")
     ti = event.get("tool_input", {}) or {}
     if tool == "Bash":
-        d = classify(ti.get("command", ""))
+        # D10 cwd 臂（board #130 rev3 A2）：事件负载自带工具侧 cwd，相对路径按它解析
+        d = classify(ti.get("command", ""), tool_cwd=event.get("cwd") or None)
     elif tool in ("Write", "Edit", "MultiEdit"):
         # 只判定目标文件路径（Write/Edit 文档中提到 ~/.gan-zhong-xue 不误杀）
         fp = ti.get("file_path") or ti.get("path") or ""
@@ -1102,6 +1197,29 @@ def selftest():
          "- 未挖点: 示例\n"
          "PENDING_EOF"),
         "~/.gan-zhong-xue/gzx-append.sh map <<'E'\n## 概念\nE\n",
+        # ── 官方 CLI heredoc（board #130 rev3 A1 / D9 验收：解释器与官方件之间的
+        #    「不执行代码」选项进闭集白名单——词流判定，替代旧正则的零词拼写）──
+        ("python3 '%s/gzx_cli.py' save-cell <<'E'\n"
+         "{\"概念\": \"示例\", \"分层\": \"甲\"}\n"
+         "E") % _pkg_skill,
+        ("python3 -u '%s/gzx_cli.py' save-cell <<'E'\n"
+         "{\"概念\": \"示例\", \"分层\": \"甲\"}\n"
+         "E") % _pkg_skill,
+        ("python3 -E -u '%s/gzx_cli.py' pending-add <<'E'\n"
+         "- 未挖点: 示例\n"
+         "E") % _pkg_skill,
+        ("python3 -Wignore '%s/gzx_cli.py' save-cell <<'E'\n"
+         "{\"概念\": \"示例\", \"分层\": \"甲\"}\n"
+         "E") % _pkg_skill,
+        ("python3 -Xdev '%s/gzx_cli.py' save-cell <<'E'\n"
+         "{\"概念\": \"示例\", \"分层\": \"甲\"}\n"
+         "E") % _pkg_skill,
+        ("python3 -Xutf8=1 '%s/gzx_cli.py' save-cell <<'E'\n"
+         "{\"概念\": \"示例\", \"分层\": \"甲\"}\n"
+         "E") % _pkg_skill,
+        ("python3 -Werror '%s/gzx_cli.py' save-cell <<'E'\n"
+         "{\"概念\": \"示例\", \"分层\": \"甲\"}\n"
+         "E") % _pkg_skill,
         # ── 同仓开发：命令名不是启动器类 = 只是在处理一个叫这名字的文件 ──
         "cd /tmp/gan-zhong-xue && git status",
         "git commit -m \"fix gan-zhong-xue bug\"",
@@ -1315,12 +1433,34 @@ def selftest():
         ("sudo -n tee x ~/.gan-zhong-xue/gzx-append.sh", "prefix:sudo"),
         ("sudo -n sh -c 'printf x >> ~/.gan-zhong-xue/map.md' ~/.gan-zhong-xue/gzx-append.sh",
          "prefix:sudo"),
-        # 官方件前面夹了选项 / 选项值 / 别的程序 ⇒ 不给豁免（已申报代价；官方写法不带选项）
+        # 官方件前面夹了选项 / 选项值 / 别的程序 ⇒ 不给豁免（已申报代价；官方写法不带选项）。
+        # board #130 rev3 A1 收窄：本段口径只覆盖**非 heredoc 形**；heredoc 形的选项白名单
+        # 见 _HEREDOC_PY_OPTS（-c/-m/--/含路径分隔词元在 heredoc 形同样不豁免，下方负例）。
         ("python3 -W ignore '%s/gzx_cli.py' preflight" % _pkg_skill, "prefix:python3"),
         ("python3 -X dev '%s/gzx_cli.py' preflight" % _pkg_skill, "prefix:python3"),
         ("python3 --check-hash-based-pycs default '%s/gzx_cli.py' preflight" % _pkg_skill,
          "prefix:python3"),
         ("python3 -- '%s/gzx_cli.py' preflight" % _pkg_skill, "prefix:python3"),
+        # dsh #3129 §1 带 heredoc 负例（rev3 A1 验收）：-c 载荷 / -m 模块在 heredoc 形
+        # 一律不豁免，走通用流程（prefix 族拒）。rev2 原句「选项天然可越过」照字面实现
+        # 会放开这两形（任意代码执行）——新负例本身是验收，套件不翻转不构成证据。
+        ("python3 -c'exec(open(\"/tmp/p\").read())' '%s/gzx_cli.py' save-cell <<'E'\nx\nE"
+         % _pkg_skill, "prefix:python3"),
+        ("python3 -m http.server '%s/gzx_cli.py' save-cell <<'E'\nx\nE"
+         % _pkg_skill, "prefix:python3"),
+        # grok #3141（解释器实跑）/ Bugbot 4735001371：裸 -W/-X 吞下一个词元当选项值
+        # ——真正执行的是与动词同名的文件（cwd 可被假件顶替），官方 CLI 未被执行。
+        # 裸 -W/-X 不豁免；-W/-X 仅粘着形（-Wignore/-Xdev，单词元）可豁免。
+        ("python3 -W '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
+         "prefix:python3"),
+        ("python3 -X '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
+         "prefix:python3"),
+        # GPT PR#8 二审（issue comment 7314759962）：-Xpresite 在 python 3.13+ debug
+        # 构建会于入口前 import 并执行指定模块——粘着形与两 token 形都必须不豁免。
+        ("python3 -Xpresite=evil '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
+         "prefix:python3"),
+        ("python3 -Xpresite evil '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
+         "prefix:python3"),
         ("sudo -n ~/.gan-zhong-xue/gzx-append.sh map", "prefix:sudo"),
         ("timeout 5 ~/.gan-zhong-xue/gzx-append.sh map", "prefix:timeout"),
         ("env -i bash ~/.gan-zhong-xue/gzx-append.sh map", "prefix:env"),
@@ -1499,15 +1639,40 @@ def selftest():
         ("source gzx-append.sh map", "identity:gzx-append.sh"),
         (". gzx-append.sh map", "identity:gzx-append.sh"),
         ("bash <<< 'gzx-append.sh'", "identity:gzx-append.sh"),
+        # grok #3134 绑定 1 / dsh #3139 §3-2（board #130 rev3 A1）：-W 带值词元两形
+        # 在 **heredoc 形**不豁免（白名单词元精确匹配）——grok #3141 修正口径：裸 -W/-X
+        # 吞后随词元（真执行的是动词同名文件）⇒ 不豁免；粘着形（-Wignore/-Xdev）不吞
+        # 后随 ⇒ 可豁免（允许钉见上方 allows；此处钉两 token 形与裸 -W/-X）。
+        ("python3 -W ignore '%s/gzx_cli.py' save-cell <<'E'\nx\nE" % _pkg_skill,
+         "prefix:python3"),
     ]
+    fails = []
+    skipped = []
+    # ── A2 cwd 臂（board #130 rev3 / D10 主验收格：今天红、改后绿）——
+    # 相对官方路径按事件负载的工具侧 cwd 解析（喂一个不同的 cwd 即可，无需真宿主）。
+    # 护栏：不带 tool_cwd 时仍按 hook 进程 cwd 解析（误拒方向保留，不得反向放开）。
+    # 注：fails/skipped 初值在本块**之前**（dsh #3139 §3-1：本格失败必须走 FAIL 打印
+    # 与 failures 计数，不得因 UnboundLocalError 崩掉整条 selftest，也不得被重置清空）。
+    _cwd_home = os.path.dirname(GZX_DIR.rstrip("/\\"))
+    if (_cwd_home and os.path.isabs(_cwd_home)
+            and os.path.normcase(_cwd_home) != os.path.normcase(os.getcwd())):
+        d = classify("./.gan-zhong-xue/gzx-append.sh map", tool_cwd=_cwd_home)
+        if not d.allow:
+            fails.append("A2 cwd 臂：相对路径按工具 cwd 解析官方写入器应放行，got %s" % d.rule)
+        d = classify("./.gan-zhong-xue/gzx-append.sh map")
+        if d.allow:
+            fails.append("A2 cwd 臂护栏：无工具 cwd 时按 hook cwd 解析应仍拒")
+    else:
+        # Bugbot 4735001351（PR #8）：前提不成立时必须显式 SKIP 留痕，不得静默——
+        # 主验收格不可伪造为已验证（#128 C3「跳过不得表现为通过」同款）。
+        skipped.append("A2 cwd 臂（hook cwd == 官方安装根 %r，喂不同 cwd 的前提不成立）"
+                       % _cwd_home)
     # 环境条件（dsh #3055 §3：裸名用例按「安装态是否存在」条件生效；跳过显式打印
     # 且留在分母里，不伪造 PASS——#128 C3「跳过不得表现为通过」的守卫侧同款）
     conds = {
         "writer-on-path": lambda: _head_is_official(WRITER_MARK),
         "writer-not-on-path": lambda: not _head_is_official(WRITER_MARK + ".sh"),
     }
-    fails = []
-    skipped = []
     for entry in allows:
         c, cond = entry if isinstance(entry, tuple) else (entry, None)
         if cond and not conds[cond]():

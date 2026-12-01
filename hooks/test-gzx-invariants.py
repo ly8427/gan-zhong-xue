@@ -22,6 +22,11 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gzx_version_sites as _vsites  # noqa: E402  （board #130 rev3 C2：版本站点单一来源）
+import re as _re9
+_TAG9_RE = _re9.compile(r"v\d+\.\d+\.\d+")  # C2 负例：站点放到旧版本用
+
 # Windows CI 运行器控制台编码非 UTF-8（GitHub windows-latest 实测 cp1252）：打印中文
 # 测试名即 UnicodeEncodeError，套件第一条 check 就崩（PR 头 38231ee 的 Windows check
 # 红的根因）。测试输出强制 UTF-8，与运行平台控制台无关；出错字符降级替换不炸。
@@ -48,22 +53,12 @@ def _posix(p):
 
 
 def _find_git_bash():
-    """Windows 上优先找 Git Bash（避开 WSL bash）；POSIX 上直接用系统 bash。"""
-    if os.name != "nt":
-        return shutil.which("bash")
-    for cand in (r"C:\Program Files\Git\bin\bash.exe",
-                 r"C:\Program Files\Git\usr\bin\bash.exe"):
-        if os.path.exists(cand):
-            return cand
-    b = shutil.which("bash")
-    if b:
-        try:
-            r = subprocess.run([b, "-c", "uname -s"], capture_output=True, timeout=15)
-            if b"MINGW" in r.stdout or b"MSYS" in r.stdout:
-                return b
-        except Exception:
-            pass
-    return None
+    """跨平台探测 bash：共享实现 = gzx_lock_append.find_git_bash
+    （board #130 rev3 C3 残留收口，dsh #3139 §4：此前本套件自带逐字同逻辑的
+    探测——C3 点名的漂移风险最后一份，接单一来源）。"""
+    sys.path.insert(0, SKILL_DIR)
+    import gzx_lock_append as _lock_mod
+    return _lock_mod.find_git_bash()
 
 
 BASH_EXE = _find_git_bash()
@@ -294,6 +289,72 @@ def test_capture_dedup():
         check("C9 测试自身的临时目录已清干净（含只读 .git/objects）", not left, repr(left))
 
 
+def test_capture_multi_commit():
+    """board #130 rev3 B1 / DEBT D8：一条 Bash 事件内多次 commit，candidates.jsonl
+    各记一条（旧版只记最后匹配上下文的一条）。场景 = 两个仓库：`( cd repoA && git
+    commit ); git commit`（外层在 repoB），标记两条、上下文命中两个 ⇒ 恰两条记录；
+    候选条目数 == 上下文命中数。另钉返回码面：所有标记可核时无诊断 stderr。"""
+    d = tempfile.mkdtemp(prefix="gzx-cap-")
+    repo_a = tempfile.mkdtemp(prefix="gzx-capA-")
+    repo_b = tempfile.mkdtemp(prefix="gzx-capB-")
+    try:
+        def mkrepo(repo, fname, msg):
+            def git(*args):
+                return subprocess.run(["git", "-C", repo] + list(args),
+                                      capture_output=True, timeout=30)
+            git("init", "-q")
+            git("config", "user.email", "t@example.invalid")
+            git("config", "user.name", "t")
+            with open(os.path.join(repo, fname), "w", encoding="utf-8") as f:
+                f.write(fname + "\n")
+            git("add", fname)
+            git("commit", "-q", "-m", msg)
+            return subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"],
+                                  capture_output=True, timeout=30
+                                  ).stdout.decode().strip()
+
+        head_a = mkrepo(repo_a, "a.txt", "cA")
+        head_b = mkrepo(repo_b, "b.txt", "cB")
+        cmd = "( cd '%s' && git commit -m cA ); git commit -m cB" % repo_a.replace("'", "'\\''")
+        ev = json.dumps({
+            "tool_name": "Bash",
+            "tool_input": {"command": cmd},
+            "cwd": repo_b,
+            # 两个标记（bash 真跑会各产一条；这里按输出契约直接给两条真短 sha）
+            "tool_response": {"output": "[main %s] cA\n[main %s] cB"
+                              % (head_a[:7], head_b[:7])},
+        })
+        env = dict(os.environ, GZX_DIR=d)
+        r = subprocess.run([sys.executable, CAPTURE], env=env, input=ev.encode(),
+                           capture_output=True, timeout=60)
+        cand = os.path.join(d, "candidates.jsonl")
+        rows = []
+        if os.path.exists(cand):
+            with open(cand, encoding="utf-8") as f:
+                rows = [json.loads(l) for l in f if l.strip()]
+        shas = sorted(row.get("sha", "") for row in rows)
+        check("D8 双仓库双提交：事件退出 0", r.returncode == 0)
+        check("D8 candidates.jsonl 出现两条 sha（各记一条）", len(rows) == 2,
+              "got %d rows: %r" % (len(rows), shas))
+        check("D8 两条正是两个仓库的 HEAD", shas == sorted([head_a, head_b]),
+              "got=%r want=%r" % (shas, sorted([head_a, head_b])))
+        # 「候选条目数 == 上下文命中数」由上行 len(rows)==2 与 HEAD 匹配共同承载（rev3 B1 验收句），
+        # 不再单列同条件断言（冷agent L7：零增量重复）。
+        check("D8 成功路径无诊断 stderr", r.stderr == b"", repr(r.stderr[:120]))
+        # 幂等：重放同一事件，去重键 (sha,event) 保证不增行
+        r2 = subprocess.run([sys.executable, CAPTURE], env=env, input=ev.encode(),
+                            capture_output=True, timeout=60)
+        rows2 = []
+        if os.path.exists(cand):
+            with open(cand, encoding="utf-8") as f:
+                rows2 = [json.loads(l) for l in f if l.strip()]
+        check("D8 重放去重：行数仍 2", r2.returncode == 0 and len(rows2) == 2,
+              "got %d" % len(rows2))
+    finally:
+        left = [p for p in (d, repo_a, repo_b) if not _rmtree(p)]
+        check("D8 测试自身的临时目录已清干净", not left, repr(left))
+
+
 def _load_capture_module():
     import importlib.util as _iu
     spec = _iu.spec_from_file_location("gzx_capture_for_test", CAPTURE)
@@ -443,6 +504,102 @@ def test_audit_no_raw_command():
         _rmtree(d)
 
 
+def test_b2_lexer_drift_pin():
+    """board #130 rev3 B2 漂移钉：共享叶子模块（gzx_shell_lexer）的复合操作符表
+    必须被守卫 _OPS 最长匹配清单覆盖——两侧清单从此漂移即红（capture 整段切词
+    来自叶子模块；守卫判定层 Token 词法留 guard，capture 禁止 import 守卫）。"""
+    sys.path.insert(0, os.path.join(REPO, "hooks"))
+    import gzx_shell_lexer as leaf
+    import importlib.util as _ilu
+    import re as _re
+    spec = _ilu.spec_from_file_location(
+        "gzx_guard_probe", os.path.join(REPO, "hooks", "gzx-guard.py"))
+    g = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(g)
+    missing = [op for op in leaf._GLUED_COMPOUND if op not in g._OPS]
+    check("B2 漂移钉：叶子复合操作符表 ⊆ 守卫 _OPS（%d 项）" % len(leaf._GLUED_COMPOUND),
+          not missing, "缺=%r" % missing)
+    check("B2 单一来源：capture 的切词来自叶子模块",
+          "gzx_shell_lexer" in open(os.path.join(REPO, "hooks", "gzx-capture.py"),
+                                    encoding="utf-8").read())
+    check("B2 方向禁令：capture 不 import 守卫",
+          not _re.search(r"import\s+gzx_guard|from\s+gzx_guard",
+                         open(os.path.join(REPO, "hooks", "gzx-capture.py"),
+                              encoding="utf-8").read()))
+
+
+def test_bump_version_negative():
+    """board #130 rev3 C2 负例：bump-version 在仓库副本上运行后
+    ① 七站点同步到 CHANGELOG 权威值；② hooks/matcher.json 字节不变（豁免在案）。"""
+    import gzx_version_sites as vs
+    before = {}
+    d = tempfile.mkdtemp(prefix="gzx-bump-")
+    try:
+        for rel in [vs.CHANGELOG_RELPATH] + [s[1] for s in vs.VERSION_SITES] \
+                + [vs.MATCHER_RELPATH]:
+            src = os.path.join(REPO, rel)
+            dst = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst)
+            with open(dst, "rb") as f:
+                before[rel] = f.read()
+        script = os.path.join(REPO, "scripts", "bump-version.py")
+        proc = subprocess.run([sys.executable, script, "--repo", d],
+                              capture_output=True, timeout=60)
+        check("C2 负例：bump-version 退出码 0", proc.returncode == 0,
+              proc.stderr.decode("utf-8", "replace")[:200])
+        auth = vs.authoritative_version(REPO)
+        for name, rel, _anchor, _depth in vs.VERSION_SITES:
+            with open(os.path.join(d, rel), "rb") as f:
+                now = f.read()
+            check("C2 负例：%s 同步到权威值 %s" % (name, auth),
+                  auth.encode() in now,
+                  "权威=%s" % auth)
+        with open(os.path.join(d, vs.MATCHER_RELPATH), "rb") as f:
+            matcher_now = f.read()
+        check("C2 负例：bump 后 hooks/matcher.json 字节不变",
+              matcher_now == before[vs.MATCHER_RELPATH])
+
+        # GPT PR#8 P2 负例（有鉴别力版本）：站点先放到旧版本 v0.0.9（**需要写**），
+        # 末站锚点破坏 ⇒ bump 整体失败 ⇒ 前六站必须**仍是 v0.0.9**（两阶段未写）。
+        # 旧「边验边写」实现在这里会把前六站同步成 v1.2.0 ⇒ 本钉必红。
+        # （Bugbot 4742826713：仓库已在权威版本时「零改动」无鉴别力——本构造消除。）
+        last_name, last_rel, last_anchor, _depth = vs.VERSION_SITES[-1]
+        last_path = os.path.join(d, last_rel)
+        pre = {}
+        for _n, rel, anchor, _dp in vs.VERSION_SITES[:-1]:
+            path = os.path.join(d, rel)
+            with open(path, encoding="utf-8", newline="") as f:
+                txt = f.read()
+            pre[rel] = _TAG9_RE.sub("v0.0.9", txt, count=1)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(pre[rel])
+        with open(last_path, encoding="utf-8", newline="") as f:
+            broken = f.read().replace(last_anchor, "XX 破坏锚点 XX", 1)
+        broken_b = broken.encode("utf-8")
+        with open(last_path, "w", encoding="utf-8", newline="") as f:
+            f.write(broken)
+        proc2 = subprocess.run([sys.executable, script, "--repo", d],
+                               capture_output=True, timeout=60)
+        check("C2 负例：末站锚点被破坏 ⇒ bump 退出码非 0",
+              proc2.returncode != 0, "rc=%d" % proc2.returncode)
+        untouched = True
+        for _n, rel, _anchor, _dp in vs.VERSION_SITES[:-1]:
+            with open(os.path.join(d, rel), "rb") as f:
+                if f.read() != pre[rel].encode("utf-8"):
+                    untouched = False
+        check("C2 负例：前六站需要写（v0.0.9）而末站失败 ⇒ 零写入（事务性，可鉴别）",
+              untouched)
+        with open(last_path, "rb") as f:
+            check("C2 负例：末站保持被破坏字节（bump 未写它）",
+                  f.read() == broken_b)
+        with open(os.path.join(d, vs.MATCHER_RELPATH), "rb") as f:
+            check("C2 负例：末站失败 ⇒ matcher.json 字节不变",
+                  f.read() == before[vs.MATCHER_RELPATH])
+    finally:
+        _rmtree(d)
+
+
 def test_version_face():
     """(d)③ 版本面单点（board #122 r8，pi #2776 第五版定版）：七处头注 ==
     CHANGELOG 首个 ## 版本行；断言三件套（分母/分子/诊断分布）+ 负例 +
@@ -450,28 +607,21 @@ def test_version_face():
     import re as _re
     changelog = open(os.path.join(REPO, "CHANGELOG.md"), encoding="utf-8").read()
 
+    # board #130 rev3 C2：站点清单与权威解析抽到 hooks/gzx_version_sites.py
+    # （bump-version.py 与本断言共用同一来源，不再各抄一份；matcher 有意不在清单）。
     def parse_authoritative(text):
-        """权威源解析：首个 ## 行必须以裸 vX.Y.Z 开头（禁 [Unreleased]/未发布
-        标记——pi #2776 负例两种写法）；解析不到 ⇒ ValueError（fail-closed）。"""
-        for ln in text.splitlines():
-            if ln.startswith("## "):
-                m = _re.match(r"^## (v\d+\.\d+\.\d+)\b", ln)
-                if not m or _re.search(r"未发布|Unreleased|draft", ln, _re.I):
-                    raise ValueError("CHANGELOG 首段不可解析为权威版本: %r" % ln)
-                return m.group(1)
-        raise ValueError("CHANGELOG 无任何 ## 版本行")
+        """权威源解析（委托单一来源；本包装保留负例用的 ValueError 语义）。"""
+        tmp = tempfile.mkdtemp(prefix="gzx-vauth-")
+        try:
+            with open(os.path.join(tmp, "CHANGELOG.md"), "w", encoding="utf-8") as f:
+                f.write(text)
+            return _vsites.authoritative_version(tmp)
+        finally:
+            _rmtree(tmp)
 
-    auth = parse_authoritative(changelog)
+    auth = _vsites.authoritative_version(REPO)
 
-    sites = [
-        ("SKILL.md", "skills/gan-zhong-xue/SKILL.md", "# 干中学 (Learning by Doing)", 30),
-        ("gzx-append.sh", "skills/gan-zhong-xue/gzx-append.sh", "# gzx-append.sh —", 5),
-        ("gzx_lock_append.py", "skills/gan-zhong-xue/gzx_lock_append.py", "gzx-lock-append.py —", 5),
-        ("gzx-capture.py", "hooks/gzx-capture.py", "gzx-capture.py —", 5),
-        ("test-gzx-integration.py", "hooks/test-gzx-integration.py", "test-gzx-integration.py —", 5),
-        ("test-gzx-invariants.py", "hooks/test-gzx-invariants.py", '"""test-gzx-invariants.py —', 5),
-        ("README.md", "README.md", "## 机制层（", 60),
-    ]
+    sites = _vsites.VERSION_SITES
     tags = {}
     for name, rel, anchor, depth in sites:
         # 只扫每站点自带深度内的头区——头注标签总在文件头；全文件扫会让
@@ -981,6 +1131,7 @@ def main():
     test_cli_and_divergence()
     test_divergence_truncation()
     test_capture_dedup()
+    test_capture_multi_commit()
     test_capture_special_cases()
     test_commit_command_recognition()
     test_capture_exception_silent_by_default()
@@ -989,6 +1140,8 @@ def main():
     test_map_field_greppable()
     test_migration_no_rewrite()
     test_version_face()
+    test_b2_lexer_drift_pin()
+    test_bump_version_negative()
     print("\n%s：%d 项失败" % ("FAILED" if FAILS else "ALL PASS", len(FAILS)))
     return 1 if FAILS else 0
 

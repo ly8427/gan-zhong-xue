@@ -676,6 +676,46 @@ def test_behavior(g, bash, work):
               set(da_rules) <= {"prefix", "identity", "payload"} and sum(da_rules.values()) == len(decoy_arg),
               "规则名分布 %s" % da_rules)
 
+        # ── board #130 rev3 A1（D9）：官方 heredoc 词流判定——规则名加灯（dsh #3129 §3-3：
+        # 「规则名验收没有灯」＝ 验收不存在）。判据 = allow 且 rule 以 cli-heredoc /
+        # writer-heredoc 开头；负例 = -c/-m 载荷带 heredoc 仍 prefix 族拒（闭集白名单）。
+        w_sh = os.path.join(decoy, "gzx-append.sh")
+        cli_g = g._cli_official_path()
+        hd_cases = [
+            ('"%s" map <<\'E\'\n## x\nE' % w_sh, True, "writer-heredoc"),
+            ('"%s" map 2>/dev/null <<\'E\'\n## x\nE' % w_sh, True, "writer-heredoc"),
+            ('"%s" jsonl <<\'E\'\n{"id":1}\nE' % w_sh, True, "writer-heredoc"),
+            ('python3 "%s" save-cell <<\'E\'\n{"k":"v"}\nE' % cli_g, True, "cli-heredoc"),
+            ('python3 -u "%s" save-cell <<\'E\'\n{"k":"v"}\nE' % cli_g, True, "cli-heredoc"),
+            ('python3 -Wignore "%s" save-cell <<\'E\'\n{"k":"v"}\nE' % cli_g,
+             True, "cli-heredoc"),
+            ('python3 -Xdev "%s" save-cell <<\'E\'\n{"k":"v"}\nE' % cli_g,
+             True, "cli-heredoc"),
+            ('python3 -W "%s" save-cell <<\'E\'\nx\nE' % cli_g, False, "prefix:python3"),
+            ('python3 -X "%s" save-cell <<\'E\'\nx\nE' % cli_g, False, "prefix:python3"),
+            ('python3 -B "%s" pending-add <<\'E\'\n- 未挖点: 示例\nE' % cli_g,
+             True, "cli-heredoc"),
+            ('python3 -c\'exec(open("/tmp/p").read())\' "%s" save-cell <<\'E\'\nx\nE'
+             % cli_g, False, "prefix:python3"),
+            ('python3 -m http.server "%s" save-cell <<\'E\'\nx\nE' % cli_g,
+             False, "prefix:python3"),
+            ('python3 -- "%s" save-cell <<\'E\'\nx\nE' % cli_g, False, "prefix:python3"),
+            ('python3 -u /tmp/evil.sh "%s" save-cell <<\'E\'\nx\nE' % cli_g,
+             False, "prefix:python3"),
+        ]
+        hd_bad = []
+        for c, want_allow, rule in hd_cases:
+            d = g.classify(c)
+            if want_allow:
+                if not (d.allow and d.rule.startswith(rule)):
+                    hd_bad.append("%r → %s（期望 allow %s*）" % (c, d.rule, rule))
+            else:
+                if d.allow or not d.rule.startswith(rule):
+                    hd_bad.append("%r → %s（期望 deny %s*）" % (c, d.rule, rule))
+        check("B7 官方 heredoc 词流判定（rev3 A1 / D9）：%d 条规则名逐条核"
+              "（writer/cli-heredoc* 放行；-c、-m、--、带路径分隔的词元一律不豁免走 prefix 族）"
+              % len(hd_cases), not hd_bad, "\n        ".join(hd_bad[:4]))
+
         # ── 良性命令不得误伤（收窄启动器清单与 find 专项的对照面）──
         benign = [
             "find . -name gzx_cli.py",
@@ -840,7 +880,7 @@ def test_behavior(g, bash, work):
                   "放行 %d 条但只检出 %d 条写入" % (len(allowed), len(bad)))
 
         def m1():
-            g._identity_ok = lambda path, name: True
+            g._identity_ok = lambda path, name, tool_cwd=None: True
 
         def m2():
             g._is_launcher_cmd = lambda name: name in g._NAME_BASENAMES

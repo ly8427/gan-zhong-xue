@@ -11,7 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # board #130 rev3 C3：补 macos-latest。macos 系统 bash 是 3.2（无关联数组/
+        # mapfile）——套件驱动是 python、被执行命令是简单调用，3.2 语法档位够用；
+        # 若 macos 槽位红，降档或移出 required 集（fail-fast 已关，不拖累其他槽位）。
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
