@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# gzx-append.sh — gan-zhong-xue 数据写入器（v1.2.0，append-only 不变量保障）
+# gzx-append.sh — gan-zhong-xue 数据写入器（v1.2.1，append-only 不变量保障）
 #
 # 用法: gzx-append.sh <target>          内容从 stdin 读入（管道/heredoc 均可）
 #   target ∈ {map|jsonl|pending|candidates|audit|pending-clear}

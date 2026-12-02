@@ -7,8 +7,9 @@ test-gzx-invariants.py 的版本面断言与 scripts/bump-version.py 共用本�
 
 matcher.json 有意不在清单内：version_exemption 豁免在案（`1.0.9-UNVERIFIED` 是
 待实测配置快照，不随机制版本走；board #130 C1 / thread #80 D4）。
-bump-version.py 的同步集 = 本清单七站点；bump 后 hooks/matcher.json 字节不变
-（invariants 有负例钉）。"""
+bump-version.py 的同步集 = 本清单七站点 + JSON_SITES 插件元数据两件
+（PR#9 补：集成套件 P2 要求两件 == 权威值——首版工具漏掉它们，v1.2.1 发布
+被 P2 拦下后补齐）；bump 后 hooks/matcher.json 字节不变（invariants 有负例钉）。"""
 
 import os
 import re
@@ -30,6 +31,13 @@ VERSION_SITES = [
     ("test-gzx-invariants.py", os.path.join("hooks", "test-gzx-invariants.py"),
      '"""test-gzx-invariants.py —', 5),
     ("README.md", "README.md", "## 机制层（", 60),
+]
+
+# 插件发布元数据两件（集成套件 P2：两件互等且 == CHANGELOG 权威值，无 v 前缀）。
+# 值形要求恰 1 处 "version"："x.y.z"——多 version 字段时 bump fail-closed（同 M3 精神）。
+JSON_SITES = [
+    ("plugin.json", os.path.join(".claude-plugin", "plugin.json")),
+    ("marketplace.json", os.path.join(".claude-plugin", "marketplace.json")),
 ]
 
 _VERSION_HEAD_RE = re.compile(r"^## (v\d+\.\d+\.\d+)\b")

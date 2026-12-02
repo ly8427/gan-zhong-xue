@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""gzx-lock-append.py — 写入器不变量核心（v1.2.0，单写者锁与 append-only 保障）。
+"""gzx-lock-append.py — 写入器不变量核心（v1.2.1，单写者锁与 append-only 保障）。
 
 唯一实现"锁 + 追加（append-only 资产）"与"pending 清空（lock_truncate）"的地方：
 gzx-append.sh（bash 面）、gzx_cli.py（聚合 CLI）与 hooks/ 的 python 调用方

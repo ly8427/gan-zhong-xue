@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""gzx-capture.py — 提交静默捕获 hook（v1.2.0，支持 root-commit / detached HEAD / -C 与 cd 上下文）。
+"""gzx-capture.py — 提交静默捕获 hook（v1.2.1，支持 root-commit / detached HEAD / -C 与 cd 上下文）。
 
 定位：零打扰。PostToolUse 命中 git commit 时，不向用户说任何话，只往
 ~/.gan-zhong-xue/candidates.jsonl 追加一条 {sha, add, del, event, seq, ts}。

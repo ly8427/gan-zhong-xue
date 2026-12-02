@@ -19,7 +19,7 @@ allowed-tools:
   - Agent
 ---
 
-# 干中学 (Learning by Doing) · v1.2.0
+# 干中学 (Learning by Doing) · v1.2.1
 
 > 治 vibe-coding 的病：**交付物在涨，理解没跟上。**
 > **工作机上需要：本文件 + `gzx_cli.py` + 写入器 `gzx-append.sh` / `gzx_lock_append.py`（均在本目录，随插件分发）**。
