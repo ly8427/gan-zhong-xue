@@ -14,6 +14,7 @@ invariants 有负例钉「bump 后 matcher.json 字节不变」。
 只替换锚点行内的版本标签；行尾与文件其余字节保持原样（splitlines(keepends)，
 newline="" 写回）；锚点行恰 1 处（fail-closed，多/少命中即报错退出）。"""
 
+import json
 import os
 import re
 import sys
@@ -86,9 +87,14 @@ def main(argv):
         print("%-26s %s" % (name, new_line.strip()[:70]))
 
     # 阶段 1b：插件元数据两件（PR#9：首版工具漏掉它们，v1.2.1 发布被集成套件
-    # P2 检查拦下后补齐）。两件必须 == 权威值（无 v 前缀）；值形恰 1 处，
-    # 多 version 字段 fail-closed 请手工消歧（同 M3 精神）。
+    # P2 检查拦下后补齐。GPT PR#9 P2：正则只数「值形合法」的 version 字段——
+    # 重复键里混一个非法值（如 "version": 42）会漏过计数，而 json.loads 取
+    # 最后一个重复键，改写后文件的真实版本仍是非法值 ⇒ 校验必须走严格解析：
+    # ① 重复键任何层级都拒；② plugin.json 根对象 / marketplace 匹配条目的
+    # version 必须是 x.y.z 字符串；③ 文本面恰一处 version 字段且与解析值一致
+    # （替换位置可对上）。任一不满足即整体退出、零写入。
     plans_json = []
+    pj_name = None
     for name, rel in JSON_SITES:
         path = os.path.join(repo, rel)
         if not os.path.isfile(path):
@@ -96,14 +102,60 @@ def main(argv):
             return 1
         with open(path, encoding="utf-8", newline="") as f:
             data = f.read()
-        hits = _VERSION_VALUE_RE.findall(data)
-        if len(hits) != 1:
-            sys.stderr.write("fail-closed：%s version 值命中 %d 处（期望 1）: %r\n"
-                             % (name, len(hits), hits[:3]))
+
+        def _no_dup_keys(pairs):
+            seen = set()
+            for k, _v in pairs:
+                if k in seen:
+                    raise ValueError("重复键 %r" % k)
+                seen.add(k)
+            return dict(pairs)
+
+        try:
+            obj = json.loads(data, object_pairs_hook=_no_dup_keys)
+        except ValueError as e:
+            sys.stderr.write("fail-closed：%s JSON 严格解析失败: %s\n" % (name, e))
+            return 1
+
+        if name == "plugin.json":
+            if not isinstance(obj, dict) or not isinstance(obj.get("version"), str) \
+                    or not re.fullmatch(r"\d+\.\d+\.\d+", obj["version"]):
+                sys.stderr.write("fail-closed：%s 根对象 version 必须是 x.y.z 字符串\n"
+                                 % name)
+                return 1
+            pj_name = obj.get("name")
+        else:
+            plugs = obj.get("plugins") if isinstance(obj, dict) else None
+            matches = [p for p in (plugs or [])
+                       if isinstance(p, dict) and p.get("name") == pj_name]
+            if pj_name is None or len(matches) != 1:
+                sys.stderr.write(
+                    "fail-closed：%s 按 plugin.json name=%r 定位到 %d 个条目（期望 1）\n"
+                    % (name, pj_name, len(matches)))
+                return 1
+            mv = matches[0].get("version")
+            if not isinstance(mv, str) or not re.fullmatch(r"\d+\.\d+\.\d+", mv):
+                sys.stderr.write("fail-closed：%s 匹配条目 version 必须是 x.y.z 字符串\n"
+                                 % name)
+                return 1
+
+        text_fields = re.findall(r'"version"\s*:', data)
+        if len(text_fields) != 1:
+            sys.stderr.write(
+                "fail-closed：%s 文本面 version 字段命中 %d 处（期望 1，多字段请手工消歧）\n"
+                % (name, len(text_fields)))
+            return 1
+        m = _VERSION_VALUE_RE.search(data)
+        old_text = m.group(0) if m else None
+        parsed_ver = obj["version"] if name == "plugin.json" else mv
+        if old_text is None or \
+                re.search(r'"(\d+\.\d+\.\d+)"', old_text).group(1) != parsed_ver:
+            sys.stderr.write("fail-closed：%s 文本面与解析值不一致（%r vs %r）\n"
+                             % (name, old_text, parsed_ver))
             return 1
         new_val = '"version": "%s"' % version[1:]
-        if hits[0] != new_val:
-            plans_json.append((name, path, hits[0], new_val))
+        if old_text != new_val:
+            plans_json.append((name, path, old_text, new_val))
         print("%-26s %s" % (name, new_val))
 
     # 阶段 2：全部校验通过，统一写回

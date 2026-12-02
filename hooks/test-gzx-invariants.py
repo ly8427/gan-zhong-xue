@@ -623,6 +623,67 @@ def test_bump_version_negative():
         _rmtree(d)
 
 
+def test_bump_json_strict_negative():
+    """GPT PR#9 P2：JSON 严格校验负例。正则只数「值形合法」的 version 字段，
+    重复键里混一个非法值（"version": 42）会漏过计数而 json.loads 取最后一个
+    重复键——四态都必须 rc≠0 且全部同步面（七锚点+两元数据+matcher）零写入：
+    ① 重复 version 键（合法值+非法值混排）；② 非字符串值；③ 非法版本串；
+    ④ marketplace 条目 version 非法。"""
+    import gzx_version_sites as vs
+    import re as _rejs
+    all_rels = ([vs.CHANGELOG_RELPATH] + [s[1] for s in vs.VERSION_SITES]
+                + [s[1] for s in vs.JSON_SITES] + [vs.MATCHER_RELPATH])
+    script = os.path.join(REPO, "scripts", "bump-version.py")
+    rel_plugin = os.path.join(".claude-plugin", "plugin.json")
+    rel_market = os.path.join(".claude-plugin", "marketplace.json")
+
+    def _sub_ver(txt, repl):
+        return _rejs.sub(r'"version"\s*:\s*"[^"]*"', repl, txt, count=1)
+
+    cases = [
+        ("plugin 重复 version 键（合法值+非法值混排，旧正则会漏过）",
+         rel_plugin, lambda t: _sub_ver(t, '"version": "1.2.1", "version": 42')),
+        ("plugin version 非字符串值",
+         rel_plugin, lambda t: _sub_ver(t, '"version": 42')),
+        ("plugin version 非法版本串",
+         rel_plugin, lambda t: _sub_ver(t, '"version": "not-a-version"')),
+        ("marketplace 条目 version 非法",
+         rel_market, lambda t: _sub_ver(t, '"version": "not-semver"')),
+    ]
+    for label, rel_target, corrupt in cases:
+        d = tempfile.mkdtemp(prefix="gzx-bump-json-")
+        try:
+            before = {}
+            for rel in all_rels:
+                src = os.path.join(REPO, rel)
+                dst = os.path.join(d, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with open(src, "rb") as f:
+                    raw = f.read()
+                txt = raw.decode("utf-8")
+                if rel == rel_target:
+                    txt = corrupt(txt)
+                with open(dst, "w", encoding="utf-8", newline="") as f:
+                    f.write(txt)
+                # 对照基线 = 改坏后的状态（断言的是「bump 相对它所见零改动」，
+                # 不是「相对仓库原值零改动」——否则目标文件的差异是测试自己造的）
+                with open(dst, "rb") as f:
+                    before[rel] = f.read()
+            proc = subprocess.run([sys.executable, script, "--repo", d],
+                                  capture_output=True, timeout=60)
+            check("C2 JSON 严格负例：%s ⇒ rc≠0" % label,
+                  proc.returncode != 0,
+                  proc.stderr.decode("utf-8", "replace")[:160])
+            same = True
+            for rel in all_rels:
+                with open(os.path.join(d, rel), "rb") as f:
+                    if f.read() != before[rel]:
+                        same = False
+            check("C2 JSON 严格负例：%s ⇒ 全部同步面零写入" % label, same)
+        finally:
+            _rmtree(d)
+
+
 def test_version_face():
     """(d)③ 版本面单点（board #122 r8，pi #2776 第五版定版）：七处头注 ==
     CHANGELOG 首个 ## 版本行；断言三件套（分母/分子/诊断分布）+ 负例 +
@@ -1165,6 +1226,7 @@ def main():
     test_version_face()
     test_b2_lexer_drift_pin()
     test_bump_version_negative()
+    test_bump_json_strict_negative()
     print("\n%s：%d 项失败" % ("FAILED" if FAILS else "ALL PASS", len(FAILS)))
     return 1 if FAILS else 0
 
