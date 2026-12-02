@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""test-gzx-invariants.py — gan-zhong-xue v1.2.0 机械不变量测试（D7：机械必过面）。
+"""test-gzx-invariants.py — gan-zhong-xue v1.2.1 机械不变量测试（D7：机械必过面）。
 
 覆盖（全部在隔离临时 GZX_DIR 跑，绝不碰真实 ~/.gan-zhong-xue）：
   A. 写入器四态退出码（0/21/22/23）——bash 面 + python 核心双面（D2）

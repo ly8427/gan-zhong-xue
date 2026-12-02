@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.2.1 — 2026-12-02
+
+**board #130 评审批（PR #8）：D8/D9/D10 三缺陷修复 + 词法底座共享 + 版本号单一来源工具，含 gemini 优化文档残余项与冷agent对抗性复审、GPT 外审、Bugbot、grok 实跑多轮逐条收口（评审帖 #130 三轮收敛、四家全票通过后实施）。**
+
+- **D8 捕获并发原子性（`hooks/gzx-capture.py`）**：同仓库短窗口多次提交改为逐上下文分别落账（多记录循环，按 sha 去重合并），每条记录独立走 `lock_append_commit_unique` 并核对返回码，失败带 stderr 诊断；numstat 钉在已记录 sha 上；输出强制 UTF-8（Windows cp1252 控制台打印中文即崩的根因同源修复）。
+- **D9 heredoc 官方豁免词法化（`hooks/gzx-guard.py`）**：删除两条正则豁免，改为词流形态判定（写入器 / CLI 两种形态；定界符引号 / chomp / 末行唯一性检查；身份不符与形态不符分别报规则名）。解释器选项豁免改封闭白名单：裸 `-u/-B/-E/-I/-s`；附属 `-W` 仅六种纯告警动作；附属 `-X` 仅已审安全值清单（`presite` 排除——GPT 二审洞）。**裸 `-W/-X` 不豁免**（grok #3141 实跑 + Bugbot 4735001371：附属形态吞下一个参数，官方 CLI 不再被执行、cwd 同名假件可经 heredoc stdin 运行）。
+- **D10 cwd 臂（部分实施）**：`classify(cmd, tool_cwd=None)` 贯通身份链，相对路径按 hook 事件 cwd 归一，官方目录在 cwd 下时正确放行；命令名位裸名保持 hook-PATH fail-closed 语义不变（PATH 臂留待实测后再议；L4 环境变量注入为已登记代价，见 `docs/mechanism.md`「已知代价与边界」）。
+- **B2 词法底座共享（`hooks/gzx_shell_lexer.py`，新增叶子模块）**：capture 的切词表自 guard 迁出共享，漂移由不变量负例钉死；docstring 披露冒号接回跨空白合并的已知局限。
+- **C2 版本号单一来源**：`hooks/gzx_version_sites.py`（七站点清单 + 权威版本解析）+ `scripts/bump-version.py`（两阶段：全部站点校验通过才动笔；锚点多标签 / 缺文件 fail-closed；matcher.json 有意不在同步集，不变量钉「bump 后字节不变」）。
+- **测试与 CI 扩编**：heredoc 规则名断言（含 `-Xpresite` 拒、裸 `-W/-X` 拒、`-Xutf8=1` / `-Werror` 放行）；事务性 bump 判别负例（站点已改 + 末锚点破坏 ⇒ 零部分写入）；双仓库双提交落账端到端；selftest 失败 / 跳过计数先行初始化（dsh 灯修复）；CI 矩阵新增 macOS（bash 3.2 兼容）。
+- **对抗性复审逐条收口**：冷agent（零上下文，15 格 heredoc 探针 + 5 项变异全部证实守卫行为）M1-M3 + L1-L7；GPT 三轮（-X 安全值白名单、bump 两阶段 + 事务性负例）；Bugbot（裸 `-W/-X`、`--repo` 相对路径解析、事务性测试判别力）；`docs/mechanism.md`、`README.md`、`docs/DEBT.md` 白名单口径三处同步；DEBT D8/D9 销账为已实施、D10 登记部分实施。
+
 ## v1.2.0 — 2026-11-26
 
 **响应 Issue #6（P0/P1/P2 系统性重构与修复）：聚合 CLI 收口确定性逻辑、收窄守卫误杀面、打通跨平台测试与捕获断层、瘦身 `SKILL.md` 并清零 `docs/DEBT.md` 欠账。**
