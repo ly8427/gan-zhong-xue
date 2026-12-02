@@ -8,7 +8,7 @@
 - **D9 heredoc 官方豁免词法化（`hooks/gzx-guard.py`）**：删除两条正则豁免，改为词流形态判定（写入器 / CLI 两种形态；定界符引号 / chomp / 末行唯一性检查；身份不符与形态不符分别报规则名）。解释器选项豁免改封闭白名单：裸 `-u/-B/-E/-I/-s`；附属 `-W` 仅六种纯告警动作；附属 `-X` 仅已审安全值清单（`presite` 排除——GPT 二审洞）。**裸 `-W/-X` 不豁免**（grok #3141 实跑 + Bugbot 4735001371：附属形态吞下一个参数，官方 CLI 不再被执行、cwd 同名假件可经 heredoc stdin 运行）。
 - **D10 cwd 臂（部分实施）**：`classify(cmd, tool_cwd=None)` 贯通身份链，相对路径按 hook 事件 cwd 归一，官方目录在 cwd 下时正确放行；命令名位裸名保持 hook-PATH fail-closed 语义不变（PATH 臂留待实测后再议；L4 环境变量注入为已登记代价，见 `docs/mechanism.md`「已知代价与边界」）。
 - **B2 词法底座共享（`hooks/gzx_shell_lexer.py`，新增叶子模块）**：capture 的切词表自 guard 迁出共享，漂移由不变量负例钉死；docstring 披露冒号接回跨空白合并的已知局限。
-- **C2 版本号单一来源**：`hooks/gzx_version_sites.py`（七站点清单 + 权威版本解析）+ `scripts/bump-version.py`（两阶段：全部站点校验通过才动笔；锚点多标签 / 缺文件 fail-closed；matcher.json 有意不在同步集，不变量钉「bump 后字节不变」）。
+- **C2 版本号单一来源**：`hooks/gzx_version_sites.py`（七锚点站点清单 + 权威版本解析 + 插件元数据两件清单）+ `scripts/bump-version.py`（两阶段：全部站点校验通过才动笔；锚点多标签 / 缺文件 / version 值多命中 fail-closed；matcher.json 有意不在同步集，不变量钉「bump 后字节不变」）。发布工具首版漏掉插件元数据两件，本次发布被集成套件 P2 检查拦下后补齐（`plugin.json` / `marketplace.json` 随权威值同步）。
 - **测试与 CI 扩编**：heredoc 规则名断言（含 `-Xpresite` 拒、裸 `-W/-X` 拒、`-Xutf8=1` / `-Werror` 放行）；事务性 bump 判别负例（站点已改 + 末锚点破坏 ⇒ 零部分写入）；双仓库双提交落账端到端；selftest 失败 / 跳过计数先行初始化（dsh 灯修复）；CI 矩阵新增 macOS（bash 3.2 兼容）。
 - **对抗性复审逐条收口**：冷agent（零上下文，15 格 heredoc 探针 + 5 项变异全部证实守卫行为）M1-M3 + L1-L7；GPT 三轮（-X 安全值白名单、bump 两阶段 + 事务性负例）；Bugbot（裸 `-W/-X`、`--repo` 相对路径解析、事务性测试判别力）；`docs/mechanism.md`、`README.md`、`docs/DEBT.md` 白名单口径三处同步；DEBT D8/D9 销账为已实施、D10 登记部分实施。
 

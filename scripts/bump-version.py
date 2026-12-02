@@ -6,7 +6,8 @@
   python scripts/bump-version.py [--repo ROOT] [VERSION]
 
 VERSION 缺省 = 从 CHANGELOG 首段解析的权威版本（单一真相源；禁 未发布/Unreleased/draft）。
-同步集 = hooks/gzx_version_sites.py 的 VERSION_SITES 七站点（锚点行内的 vX.Y.Z 标签）。
+同步集 = hooks/gzx_version_sites.py 的 VERSION_SITES 七锚点站点（锚点行内的 vX.Y.Z 标签）
+       + JSON_SITES 插件元数据两件（.claude-plugin/plugin.json、marketplace.json，无 v 前缀）。
 matcher.json **不在同步集**（version_exemption 豁免在案，待实测配置快照）；
 invariants 有负例钉「bump 后 matcher.json 字节不变」。
 
@@ -28,10 +29,11 @@ for _s in (sys.stdout, sys.stderr):
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "hooks"))
 from gzx_version_sites import (  # noqa: E402
-    VERSION_SITES, MATCHER_RELPATH, authoritative_version,
+    VERSION_SITES, JSON_SITES, MATCHER_RELPATH, authoritative_version,
 )
 
 _TAG_RE = re.compile(r"v\d+\.\d+\.\d+")
+_VERSION_VALUE_RE = re.compile(r'"version"\s*:\s*"\d+\.\d+\.\d+"')
 
 
 def main(argv):
@@ -83,6 +85,27 @@ def main(argv):
             plans.append((name, path, lines, i, new_line))
         print("%-26s %s" % (name, new_line.strip()[:70]))
 
+    # 阶段 1b：插件元数据两件（PR#9：首版工具漏掉它们，v1.2.1 发布被集成套件
+    # P2 检查拦下后补齐）。两件必须 == 权威值（无 v 前缀）；值形恰 1 处，
+    # 多 version 字段 fail-closed 请手工消歧（同 M3 精神）。
+    plans_json = []
+    for name, rel in JSON_SITES:
+        path = os.path.join(repo, rel)
+        if not os.path.isfile(path):
+            sys.stderr.write("fail-closed：%s 站点文件不存在: %s\n" % (name, path))
+            return 1
+        with open(path, encoding="utf-8", newline="") as f:
+            data = f.read()
+        hits = _VERSION_VALUE_RE.findall(data)
+        if len(hits) != 1:
+            sys.stderr.write("fail-closed：%s version 值命中 %d 处（期望 1）: %r\n"
+                             % (name, len(hits), hits[:3]))
+            return 1
+        new_val = '"version": "%s"' % version[1:]
+        if hits[0] != new_val:
+            plans_json.append((name, path, hits[0], new_val))
+        print("%-26s %s" % (name, new_val))
+
     # 阶段 2：全部校验通过，统一写回
     changed = 0
     for name, path, lines, i, new_line in plans:
@@ -90,9 +113,17 @@ def main(argv):
         with open(path, "w", encoding="utf-8", newline="") as f:
             f.write("".join(lines))
         changed += 1
+    for name, path, old_val, new_val in plans_json:
+        with open(path, encoding="utf-8", newline="") as f:
+            data = f.read()
+        data = data.replace(old_val, new_val, 1)
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(data)
+        changed += 1
 
     print("matcher.json 不在同步集（version_exemption 豁免在案，见 hooks/matcher.json）")
-    print("done: version=%s, %d/%d 站点有改动" % (version, changed, len(VERSION_SITES)))
+    print("done: version=%s, %d/%d 站点有改动"
+          % (version, changed, len(VERSION_SITES) + len(JSON_SITES)))
     return 0
 
 

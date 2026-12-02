@@ -530,13 +530,14 @@ def test_b2_lexer_drift_pin():
 
 def test_bump_version_negative():
     """board #130 rev3 C2 负例：bump-version 在仓库副本上运行后
-    ① 七站点同步到 CHANGELOG 权威值；② hooks/matcher.json 字节不变（豁免在案）。"""
+    ① 七锚点站点 + 插件元数据两件同步到 CHANGELOG 权威值；
+    ② hooks/matcher.json 字节不变（豁免在案）。"""
     import gzx_version_sites as vs
     before = {}
     d = tempfile.mkdtemp(prefix="gzx-bump-")
     try:
         for rel in [vs.CHANGELOG_RELPATH] + [s[1] for s in vs.VERSION_SITES] \
-                + [vs.MATCHER_RELPATH]:
+                + [s[1] for s in vs.JSON_SITES] + [vs.MATCHER_RELPATH]:
             src = os.path.join(REPO, rel)
             dst = os.path.join(d, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -554,6 +555,12 @@ def test_bump_version_negative():
                 now = f.read()
             check("C2 负例：%s 同步到权威值 %s" % (name, auth),
                   auth.encode() in now,
+                  "权威=%s" % auth)
+        for name, rel in vs.JSON_SITES:
+            with open(os.path.join(d, rel), "rb") as f:
+                now = f.read()
+            check("C2 负例：%s 同步到权威值 %s" % (name, auth),
+                  ('"version": "%s"' % auth[1:]).encode() in now,
                   "权威=%s" % auth)
         with open(os.path.join(d, vs.MATCHER_RELPATH), "rb") as f:
             matcher_now = f.read()
@@ -579,6 +586,18 @@ def test_bump_version_negative():
         broken_b = broken.encode("utf-8")
         with open(last_path, "w", encoding="utf-8", newline="") as f:
             f.write(broken)
+        # PR#9：插件元数据两件也放进「需要写」集合（旧值 0.0.8）——末站失败时
+        # 它们必须保持 0.0.8（两阶段覆盖 JSON 面，可鉴别）。
+        import re as _rej
+        json_pre = {}
+        for _n, rel in vs.JSON_SITES:
+            path = os.path.join(d, rel)
+            with open(path, encoding="utf-8", newline="") as f:
+                txt = f.read()
+            json_pre[rel] = _rej.sub(r'"version"\s*:\s*"\d+\.\d+\.\d+"',
+                                     '"version": "0.0.8"', txt, count=1)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(json_pre[rel])
         proc2 = subprocess.run([sys.executable, script, "--repo", d],
                                capture_output=True, timeout=60)
         check("C2 负例：末站锚点被破坏 ⇒ bump 退出码非 0",
@@ -590,6 +609,10 @@ def test_bump_version_negative():
                     untouched = False
         check("C2 负例：前六站需要写（v0.0.9）而末站失败 ⇒ 零写入（事务性，可鉴别）",
               untouched)
+        for _n, rel in vs.JSON_SITES:
+            with open(os.path.join(d, rel), "rb") as f:
+                check("C2 负例：%s 保持 0.0.8（末站失败 ⇒ 元数据零写入）" % _n,
+                      f.read() == json_pre[rel].encode("utf-8"))
         with open(last_path, "rb") as f:
             check("C2 负例：末站保持被破坏字节（bump 未写它）",
                   f.read() == broken_b)
