@@ -73,6 +73,8 @@ allowed-tools:
 python3 '<SKILL_DIR>/gzx_cli.py' preflight
 ```
 
+退出码约定：`0` = 两侧一致；**`24` = 检测到发散（map.md 与 map.jsonl 记录不一致）——这是检测结论，按下面发散分支处理，不是命令本身崩溃**；`21/22` = 命令用法或文件层错误；`25`（仅 `cell`）= 同概念跨多分层歧义。
+
 根据返回的 JSON 依次处理：
 - **`divergence.diverged == true`**：若 `reason == "count-mismatch"`，当场向用户报告两侧计数（`md_count` vs `jsonl_count`）及提示，不静默忽略；若为 `field-mismatch`，按 `cell_check.mismatches` 以 map.jsonl 为准修正 map.md 对应格；若为 `legacy-md-only` 则仅读取 `legacy_md` 作历史参考，不迁移旧格。
 - **`pending.count > 0`**：先问用户是否继续上次未挖完的点；只有用户**明确说“不要了”**时，才用 `python3 '<SKILL_DIR>/gzx_cli.py' pending-clear` 清空。

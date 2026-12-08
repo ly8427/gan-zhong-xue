@@ -938,6 +938,12 @@ def test_cli_and_divergence():
                                 capture_output=True, timeout=30)
         check("CLI-3 一致双地图 check-divergence 返回 0", r_div0.returncode == 0)
 
+        # issue #10：preflight 与 check-divergence 同契约——一致时 0
+        r_pf0 = subprocess.run([sys.executable, CLI, "preflight"], env=env,
+                               capture_output=True, timeout=30)
+        check("CLI-3b 一致双地图 preflight 返回 0", r_pf0.returncode == 0,
+              "rc=%d" % r_pf0.returncode)
+
         # 制造 D2 人为发散：单独向 map.md 再写一格
         run_core(d, "map", "## 孤立格 · 🟡 · 2026-11-26\n- 状态：待复验\n\n")
         r_div1 = subprocess.run([sys.executable, CLI, "check-divergence"], env=env,
@@ -946,6 +952,19 @@ def test_cli_and_divergence():
         check("CLI-4 D2 发散时 check-divergence 必报错并输出双侧计数（退出码 24）",
               r_div1.returncode == 24 and "md_count=5" in err_txt and "jsonl_count=4" in err_txt,
               "rc=%d err=%s" % (r_div1.returncode, err_txt))
+
+        # issue #10：同一发散态，preflight 也必须报 24，且退出码与 JSON diverged 同步
+        r_pf1 = subprocess.run([sys.executable, CLI, "preflight"], env=env,
+                               capture_output=True, timeout=30)
+        try:
+            pf1 = json.loads(r_pf1.stdout.decode("utf-8"))
+        except ValueError:
+            pf1 = {}
+        check("CLI-4b 发散时 preflight 也必报 24（退出码与 JSON diverged 同步）",
+              r_pf1.returncode == 24
+              and (pf1.get("divergence") or {}).get("diverged") is True,
+              "rc=%d diverged=%r" % (r_pf1.returncode,
+                                     (pf1.get("divergence") or {}).get("diverged")))
 
         # dsh #3055 §5-1：同概念跨分层 → cell 报歧义（退出码 25），不静默取错层
         c_fb3 = json.dumps({"概念": "Foo Bar", "分层": "🟢记", "来源": "🟢记", "先猜": "猜4", "证据": "证4", "顶点原理": "理4", "验证题": "题_FB3", "状态": "待复验"})
@@ -1007,6 +1026,40 @@ def test_divergence_truncation():
               "n=%s truncated=%r" % (len(cc.get("mismatches") or []), cc.get("mismatches_truncated")))
         check("CLI-5c 明细截断后 orphan_md_cells 仍是真正的孤立格数（1），不是已配对数",
               cc.get("orphan_md_cells") == 1, "got %r" % (cc.get("orphan_md_cells"),))
+    finally:
+        _rmtree(d)
+
+
+def test_preflight_exit_field_mismatch():
+    """issue #10：field-mismatch（旧式渲染，如半角冒号状态行）时 preflight 也必须
+    退出 24——这是该 issue 真实踩到的形态（首次执行、旧账本），两命令同契约。"""
+    CLI = os.path.join(SKILL_DIR, "gzx_cli.py")
+    d = tempfile.mkdtemp(prefix="gzx-cli-fm-")
+    try:
+        row = json.dumps({
+            "概念": "渲染面规约", "分层": "🟡", "来源": "🟢自", "先猜": "猜",
+            "证据": "证", "顶点原理": "理", "验证题": "题", "用户更懂": "无",
+            "状态": "待复验", "备注": "",
+        }, ensure_ascii=False)
+        run_core(d, "jsonl", row + "\n")
+        # 旧式渲染：状态行用半角冒号（真实账本里出现过的写法）→ 比对报字段不符
+        run_core(d, "map", "## 渲染面规约 · 🟡 · 2026-12-08\n- 证据：证\n- 先猜：猜\n"
+                           "- 顶点原理：理\n- 底部验证题：题\n- 用户更懂：无\n- 状态: 待复验\n")
+        env = dict(os.environ, GZX_DIR=d)
+        r_p = subprocess.run([sys.executable, CLI, "preflight"], env=env,
+                             capture_output=True, timeout=30)
+        check("CLI-6 preflight 对 field-mismatch 也必报 24", r_p.returncode == 24,
+              "rc=%d" % r_p.returncode)
+        r_c = subprocess.run([sys.executable, CLI, "check-divergence"], env=env,
+                             capture_output=True, timeout=30)
+        check("CLI-6b check-divergence 对 field-mismatch 同报 24", r_c.returncode == 24,
+              "rc=%d" % r_c.returncode)
+        try:
+            rep = json.loads(r_c.stdout.decode("utf-8"))
+        except ValueError:
+            rep = {}
+        check("CLI-6c 发散原因归类为 field-mismatch",
+              rep.get("reason") == "field-mismatch", "reason=%r" % rep.get("reason"))
     finally:
         _rmtree(d)
 
@@ -1214,6 +1267,7 @@ def main():
     test_tmp_cleanup_path_b()
     test_cli_and_divergence()
     test_divergence_truncation()
+    test_preflight_exit_field_mismatch()
     test_capture_dedup()
     test_capture_multi_commit()
     test_capture_special_cases()

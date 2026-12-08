@@ -4,6 +4,7 @@
 
 将第 -1 步多条碎命令与第 3 步双写/校验收进确定性 Python 接口：
   preflight         初始化目录与写入器、读取 pending/candidates/map.jsonl 摘要、检测双地图发散
+                    （发散时退出码 24，与 check-divergence 同契约——issue #10）
   cell <概念>       读取指定概念的最新 jsonl 记录与 map.md 对应段落
                     （同概念跨多分层时报歧义退出码 25；cell <概念> <分层> 精确取格）
   save-cell         校验 stdin JSON 并经同一把锁互斥追加到 map.jsonl 与 map.md
@@ -352,7 +353,10 @@ def cmd_preflight(gzx_dir):
     if legacy_md is not None:
         out["legacy_md"] = legacy_md
     print(json.dumps(out, ensure_ascii=False, indent=2))
-    return 0
+    # issue #10：发散时 preflight 与 check-divergence 同契约返回 24（mechanism.md §1
+    # 本就承诺两命令都报 24；旧码固定 return 0，只看退出码的调用方会在发散时漏报）。
+    # 退出码只表达发散与否；writer_ready 等运行健康度仍走 JSON 字段，不改契约。
+    return 24 if div.get("diverged") else 0
 
 
 def cmd_cell(gzx_dir, concept, tier=None):
