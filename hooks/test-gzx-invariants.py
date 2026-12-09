@@ -1460,6 +1460,11 @@ def test_repair_b_contract():
               + fsec("真坏", "🟡", "2026-09-02", "坏"))
         run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
         run_core(d, "map", md)
+        rd, jd = cli_json(["repair", "--dry-run"], d)
+        check("B2-dry 发散账本上 dry-run rc==26 ∧ mode==dry-run（rc≠0 是设计非回归）",
+              rd.returncode == 26 and jd.get("mode") == "dry-run"
+              and jd.get("would_apply") is not None,
+              "rc=%s mode=%s" % (rd.returncode, jd.get("mode")))
         r, j = cli_json(["repair", "--apply"], d)
         mm_keys = {m.get("格") for m in j["final"]["mismatches"]}
         check("B2 混合账本：repair rc==26 ∧ mismatches 不含 legacy 格",
