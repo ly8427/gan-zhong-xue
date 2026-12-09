@@ -1078,12 +1078,14 @@ def main(argv=None):
         return cmd_check_divergence(gzx_dir)
     if sub == "repair":
         # v3 §5：repair 不接受任何路径参数（目标只从 GZX_DIR 派生——官方件
-        # 自校验信任面压到最小）；唯一可选参数是 --apply。
+        # 自校验信任面压到最小）。可 accepted：不带参数（=dry-run）、--dry-run
+        # （显式只看计划，用户 B 规范原措辞）、--apply（落盘）。
         extra = args[1:]
-        if extra and extra != ["--apply"]:
-            sys.stderr.write("gzx-cli: repair 只接受可选的 --apply（不接受任何路径参数）\n")
+        if extra not in ([], ["--dry-run"], ["--apply"]):
+            sys.stderr.write(
+                "gzx-cli: repair 只接受可选的 --apply（落盘）或 --dry-run（只看计划）；不接受任何路径参数\n")
             return 21
-        return cmd_repair(gzx_dir, apply=bool(extra))
+        return cmd_repair(gzx_dir, apply=(extra == ["--apply"]))
     sys.stderr.write("gzx-cli: unknown subcommand: %s\n" % sub)
     return 21
 

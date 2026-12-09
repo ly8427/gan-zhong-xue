@@ -1570,13 +1570,23 @@ def test_repair_b_contract():
     finally:
         _rmtree(d)
 
-    # B16：repair 不接受任何路径参数（v3 §5）
+    # B16：repair 不接受任何路径参数（v3 §5）；--dry-run 显式旗标可用
+    # （用户 B 规范原措辞，grok #3440 实测旧版误拒——合并前修复）
     d = tempfile.mkdtemp(prefix="gzx-b16-")
     try:
         run_core(d, "jsonl", json.dumps(wrow("孤C", "🟡", q="题"), ensure_ascii=False) + "\n")
         run_core(d, "map", fsec("孤C", "🟡", "2026-09-01", "C"))
         r, _j = cli_json(["repair", "somewhere/else"], d)
         check("B16 repair 拒绝路径参数 rc==21", r.returncode == 21, r.returncode)
+        r, j = cli_json(["repair", "--dry-run"], d)
+        check("B16b --dry-run 显式旗标＝只看计划不落盘（rc 按公式、零备份）",
+              r.returncode == 0 and j.get("mode") == "dry-run"
+              and j.get("would_apply") is True and not os.path.isdir(os.path.join(d, "backups")),
+              "rc=%s mode=%s" % (r.returncode, j.get("mode")))
+        r, _j = cli_json(["repair", "--dry-run", "--apply"], d)
+        check("B16c --dry-run 与 --apply 互斥（同给即拒）", r.returncode == 21, r.returncode)
+        check("B16c 被拒后原文件未被写入（仍无 backups/）",
+              not os.path.isdir(os.path.join(d, "backups")), None)
     finally:
         _rmtree(d)
 
