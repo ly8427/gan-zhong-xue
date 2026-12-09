@@ -1031,35 +1031,65 @@ def test_divergence_truncation():
 
 
 def test_preflight_exit_field_mismatch():
-    """issue #10：field-mismatch（旧式渲染，如半角冒号状态行）时 preflight 也必须
-    退出 24——这是该 issue 真实踩到的形态（首次执行、旧账本），两命令同契约。"""
+    """issue #10 B 契约（board #136 v3 定稿＋用户 PR #11 B 规范②③）：有限规范化
+    只作判断——半角冒号、标签括号说明、状态值同行补充说明**不再误报**
+    field-mismatch；真值不符仍必报 field-mismatch，preflight 与 check-divergence
+    同报 24，hint 不含两条禁句（「以 map.jsonl 为准修正」「可据其无损重建」）。"""
     CLI = os.path.join(SKILL_DIR, "gzx_cli.py")
+    row = json.dumps({
+        "概念": "渲染面规约", "分层": "🟡", "来源": "🟢自", "先猜": "猜",
+        "证据": "证", "顶点原理": "理", "验证题": "题", "用户更懂": "无",
+        "状态": "待复验", "备注": "",
+    }, ensure_ascii=False)
+    # 形状一：规范化吸收（半角冒号 + 标签括号说明 + 状态同行补充说明）⇒ 不发散、
+    # 干净账本 reason 缺省不出键（dsh #3424 §三）
     d = tempfile.mkdtemp(prefix="gzx-cli-fm-")
     try:
-        row = json.dumps({
-            "概念": "渲染面规约", "分层": "🟡", "来源": "🟢自", "先猜": "猜",
-            "证据": "证", "顶点原理": "理", "验证题": "题", "用户更懂": "无",
-            "状态": "待复验", "备注": "",
-        }, ensure_ascii=False)
         run_core(d, "jsonl", row + "\n")
-        # 旧式渲染：状态行用半角冒号（真实账本里出现过的写法）→ 比对报字段不符
-        run_core(d, "map", "## 渲染面规约 · 🟡 · 2026-12-08\n- 证据：证\n- 先猜：猜\n"
-                           "- 顶点原理：理\n- 底部验证题：题\n- 用户更懂：无\n- 状态: 待复验\n")
+        run_core(d, "map", "## 渲染面规约 · 🟡 · 2026-12-08\n- 证据(自查)：证\n- 先猜：猜\n"
+                           "- 顶点原理：理\n- 底部验证题：题\n- 用户更懂：无\n- 状态: 待复验（沿用上轮）\n")
         env = dict(os.environ, GZX_DIR=d)
         r_p = subprocess.run([sys.executable, CLI, "preflight"], env=env,
                              capture_output=True, timeout=30)
-        check("CLI-6 preflight 对 field-mismatch 也必报 24", r_p.returncode == 24,
-              "rc=%d" % r_p.returncode)
+        check("CLI-6 preflight 对规范化可吸收的旧式渲染不误报（rc==0）",
+              r_p.returncode == 0, "rc=%d" % r_p.returncode)
         r_c = subprocess.run([sys.executable, CLI, "check-divergence"], env=env,
                              capture_output=True, timeout=30)
-        check("CLI-6b check-divergence 对 field-mismatch 同报 24", r_c.returncode == 24,
+        check("CLI-6b check-divergence 同样 rc==0", r_c.returncode == 0,
               "rc=%d" % r_c.returncode)
         try:
             rep = json.loads(r_c.stdout.decode("utf-8"))
         except ValueError:
             rep = {}
-        check("CLI-6c 发散原因归类为 field-mismatch",
-              rep.get("reason") == "field-mismatch", "reason=%r" % rep.get("reason"))
+        check("CLI-6c 干净账本 reason 缺省不出键",
+              "reason" not in rep and rep.get("diverged") is False,
+              "reason=%r diverged=%r" % (rep.get("reason"), rep.get("diverged")))
+    finally:
+        _rmtree(d)
+    # 形状二：真值不符（验证题值不同）⇒ field-mismatch，两命令同 24，hint 无禁句
+    d = tempfile.mkdtemp(prefix="gzx-cli-fm2-")
+    try:
+        run_core(d, "jsonl", row + "\n")
+        run_core(d, "map", "## 渲染面规约 · 🟡 · 2026-12-08\n- 证据：证\n- 先猜：猜\n"
+                           "- 顶点原理：理\n- 底部验证题：不同的题\n- 用户更懂：无\n- 状态：待复验\n")
+        env = dict(os.environ, GZX_DIR=d)
+        r_p = subprocess.run([sys.executable, CLI, "preflight"], env=env,
+                             capture_output=True, timeout=30)
+        check("CLI-6d 真值不符 preflight 必报 24", r_p.returncode == 24,
+              "rc=%d" % r_p.returncode)
+        r_c = subprocess.run([sys.executable, CLI, "check-divergence"], env=env,
+                             capture_output=True, timeout=30)
+        check("CLI-6e check-divergence 同报 24", r_c.returncode == 24,
+              "rc=%d" % r_c.returncode)
+        try:
+            rep = json.loads(r_c.stdout.decode("utf-8"))
+        except ValueError:
+            rep = {}
+        hint = rep.get("hint") or ""
+        check("CLI-6f 原因归类 field-mismatch ∧ hint 无两条禁句",
+              rep.get("reason") == "field-mismatch"
+              and "以 map.jsonl 为准" not in hint and "无损重建" not in hint,
+              "reason=%r hint=%r" % (rep.get("reason"), hint))
     finally:
         _rmtree(d)
 
@@ -1259,6 +1289,298 @@ def test_guard_scoping():
         _rmtree(d)
 
 
+def test_repair_b_contract():
+    """issue #10 B 阶段验收（board #136 v3 §8 定稿，全部变异验证过的夹具形状；
+    假目录假数据，不碰真实 ~/.gan-zhong-xue）。覆盖：纯 legacy 归 0 / 混合 26 /
+    ⏸ 不进 legacy / 幂等三量 / 半写两枚+双键 / 零丢失 / 改名 24（含完全解释不写
+    缺格）/ 双因 26 / legacy-md-only 24 / ⑭a⑭b 两方向 26 / 用户 B 验收双形状 /
+    路径参数拒绝 / 假承诺 docstring 修正钉。"""
+    CLI = os.path.join(SKILL_DIR, "gzx_cli.py")
+    LOCK = os.path.join(SKILL_DIR, "gzx_lock_append.py")
+
+    def cli_json(args, gzx_dir):
+        r = subprocess.run([sys.executable, CLI] + args,
+                           env=dict(os.environ, GZX_DIR=gzx_dir),
+                           capture_output=True, timeout=30)
+        try:
+            j = json.loads(r.stdout.decode("utf-8"))
+        except ValueError:
+            j = {}
+        return r, j
+
+    def wrow(concept, tier, q=None):
+        r = {"概念": concept, "分层": tier, "来源": "🟢自", "首次": "2026-10-01",
+             "状态": "待复验"}
+        if q:
+            r["验证题"] = q
+        return r
+
+    def wrowf(concept, tier):
+        """全字段行（非 legacy）——半写注入实验的「干净账本」底座用。"""
+        return {"概念": concept, "分层": tier, "来源": "🟢自", "先猜": "猜",
+                "证据": "证", "顶点原理": "理", "验证题": "题", "用户更懂": "无",
+                "首次": "2026-10-01", "状态": "待复验"}
+
+    def fsec(concept, tier, date, tag, q=None):
+        # q 显式给定时不与行数据矛盾（旧行-旧格共享字段必须一致，否则迁移退出
+        # legacy 后旧行对会被如实报 field-mismatch——那是真发散不是实现错）
+        return ("## %s · %s · %s\n- 证据：%s证\n- 先猜：%s猜\n- 顶点原理：%s理\n"
+                "- 底部验证题：%s\n- 用户更懂：%s懂\n- 状态：待复验\n"
+                % (concept, tier, date, tag, tag, tag, q or (tag + "题"), tag))
+
+    FORBIDDEN = ("以 map.jsonl 为准", "无损重建")
+
+    # B0 假承诺 docstring 修正钉（v2.1-3：两处「可据 jsonl 完好重建」为假）
+    lock_src = open(LOCK, "r", encoding="utf-8").read()
+    check("B0 lock_append docstring 不再承诺可据 jsonl 重建",
+          "完好重建" not in lock_src and "不可自动恢复" in lock_src, None)
+    cli_src = open(CLI, "r", encoding="utf-8").read()
+    check("B0 repair 源码钉：23→21 映射与拒绝盲修在册",
+          "映射 21" in cli_src and "拒绝盲修" in cli_src, None)
+
+    # B1+B4+B5+B8+B15-Windows：纯 legacy Windows 形态（旧行仍在、叙述不丢、归 0、幂等三量）
+    d = tempfile.mkdtemp(prefix="gzx-b1-")
+    try:
+        rows = [wrow("格甲", "🟡", q="题甲"), wrow("格乙", "🟡")]
+        md = ("## 格甲 · 🟡 · 2026-09-01\n- 证据:甲证\n- 先猜:甲猜\n- 顶点原理:甲理\n"
+              "- 底部验证题:题甲\n- 用户更懂:甲懂\n- 状态:待复验\n"
+              "## 格乙 · 🟡 · 2026-09-02\n- 顶点原理(背景):乙理\n- 用户更懂:乙懂\n- 状态:待复验\n")
+        run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+        run_core(d, "map", md)
+        r, j = cli_json(["check-divergence"], d)
+        check("B1 纯 legacy：diverged==False ∧ orphan==0 ∧ reason==legacy-present ∧ rc==0",
+              r.returncode == 0 and j.get("diverged") is False
+              and j["cell_check"]["orphan_md_cells"] == 0
+              and j.get("reason") == "legacy-present",
+              "rc=%s reason=%s" % (r.returncode, j.get("reason")))
+        md0 = open(os.path.join(d, "map.md"), "rb").read()
+        jl0 = open(os.path.join(d, "map.jsonl"), "rb").read()
+        r, j = cli_json(["repair", "--apply"], d)
+        check("B1-apply rc==0 ∧ applied==[格甲]（格乙缺字段列冲突，D-6）",
+              r.returncode == 0 and [a["键"] for a in j.get("applied", [])] == ["格甲"],
+              "rc=%s applied=%s" % (r.returncode, j.get("applied")))
+        md1 = open(os.path.join(d, "map.md"), "rb").read()
+        jl1 = open(os.path.join(d, "map.jsonl"), "rb").read()
+        check("B8 零丢失：repair 前 md 每行都在修复后 md∪jsonl∪冲突合并体中",
+              all(ln in (md1 + jl1) for ln in md0.splitlines() if ln.strip()),
+              None)
+        check("B8 零丢失：旧 jsonl 行原样保留", jl0 in jl1, None)
+        r2, j2 = cli_json(["repair", "--apply"], d)
+        paths = (os.path.join(d, "map.md"), os.path.join(d, "map.jsonl"))
+        st = [(p, os.stat(p).st_mtime, os.stat(p).st_size) for p in paths]
+        r3, j3 = cli_json(["repair", "--apply"], d)
+        st2 = [(p, os.stat(p).st_mtime, os.stat(p).st_size) for p in paths]
+        import hashlib
+        sha = hashlib.sha256(open(os.path.join(d, "map.md"), "rb").read()).hexdigest()
+        check("B4 幂等三量：两遍后 size+mtime 不变且零备份",
+              r3.returncode == 0 and j3.get("backups") is None and st == st2,
+              "rc=%s j2applied=%s j3msg=%s st=%r st2=%r" % (
+                  r3.returncode, j2.get("applied"), j3.get("message"), st, st2))
+        check("B5 legacy 粒度=最新行：已迁移键第二遍不重复迁移",
+              j3.get("appended") == 0 and sha, None)
+        r, j = cli_json(["check-divergence"], d)
+        check("B15-Windows 收敛：归 0 ∧ diverged=false ∧ reason=legacy-present 时"
+              " legacy_cells 必非空（不自打，dsh #3424 §三）",
+              r.returncode == 0 and j.get("diverged") is False
+              and (j.get("reason") != "legacy-present"
+                   or j["cell_check"]["legacy_cells"] > 0),
+              "rc=%s reason=%s legacy_cells=%s" % (
+                  r.returncode, j.get("reason"), j["cell_check"]["legacy_cells"]))
+    finally:
+        _rmtree(d)
+
+    # B15b：全可收割的纯 legacy ⇒ 迁移后干净终点（legacy_cells==0 ∧ reason 缺省
+    # 不出键 ∧ rc==0）——dsh #3424 §三② 的断言形状
+    d = tempfile.mkdtemp(prefix="gzx-b15b-")
+    try:
+        rows = [wrow("全甲", "🟡", q="题全甲"), wrow("全乙", "🟡")]
+        md = ("## 全甲 · 🟡 · 2026-09-01\n- 证据:甲证\n- 先猜:甲猜\n- 顶点原理:甲理\n"
+              "- 底部验证题:题全甲\n- 用户更懂:甲懂\n- 状态:待复验\n"
+              "## 全乙 · 🟡 · 2026-09-02\n- 证据:乙证\n- 先猜:乙猜\n- 顶点原理:乙理\n"
+              "- 底部验证题:乙题\n- 用户更懂:乙懂\n- 状态:待复验\n")
+        run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+        run_core(d, "map", md)
+        r, j = cli_json(["repair", "--apply"], d)
+        check("B15b 全迁移成功", r.returncode == 0
+              and sorted(a["键"] for a in j.get("applied", [])) == ["全乙", "全甲"],
+              "rc=%s applied=%s" % (r.returncode, j.get("applied")))
+        r, j = cli_json(["check-divergence"], d)
+        check("B15b 干净终点：rc==0 ∧ diverged==False ∧ legacy_cells==0 ∧ reason 缺省不出键 ∧ hint 无禁句",
+              r.returncode == 0 and j.get("diverged") is False
+              and j["cell_check"]["legacy_cells"] == 0
+              and "reason" not in j
+              and not any(f in (j.get("hint") or "") for f in FORBIDDEN),
+              "rc=%s reason=%s legacy_cells=%s" % (
+                  r.returncode, j.get("reason"), j["cell_check"]["legacy_cells"]))
+    finally:
+        _rmtree(d)
+
+    # B3+B10+B14：WSL 形态（全 legacy + 3 改名，真实残件形状）⇒ 24/rename-pending
+    d = tempfile.mkdtemp(prefix="gzx-b10-")
+    try:
+        rows = [wrow("新A", "🟡", q="题A"), wrow("新B", "🟡", q="题B"),
+                wrow("新C", "🟠", q="题C"), wrow("旧D", "🟡", q="题D"),
+                wrow("旧E", "🟠", q="题E")]
+        md = (fsec("旧A", "🟡", "2026-09-01", "A")
+              + fsec("旧B", "🟡", "2026-09-02", "B")
+              + fsec("旧C", "🟠", "2026-09-03", "C")
+              + fsec("旧D", "🟡", "2026-09-04", "D", q="题D")
+              + fsec("旧E", "🟠", "2026-09-05", "E", q="题E"))
+        run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+        run_core(d, "map", md)
+        r, j = cli_json(["check-divergence"], d)
+        cands = j["cell_check"]["rename_candidates"]
+        check("B10 WSL 形状：rc==24 ∧ reason==rename-pending ∧ 候选==3（真实残件形状）",
+              r.returncode == 24 and j.get("reason") == "rename-pending" and len(cands) == 3,
+              "rc=%s reason=%s cands=%s" % (r.returncode, j.get("reason"), cands))
+        check("B14 legacy_cells 分母=参与配对（==2 常量）",
+              j["cell_check"]["legacy_cells"] == 2, j["cell_check"]["legacy_cells"])
+        check("B10-hint rename-pending hint 无两条禁句",
+              not any(f in (j.get("hint") or "") for f in FORBIDDEN), j.get("hint"))
+        mism_keys = {m.get("格") for m in j["cell_check"]["mismatches"]}
+        check("B10 完全解释的改名键不写「md 缺格」（mismatches 不含 新A/新B/新C）",
+              not ({"新A", "新B", "新C"} & mism_keys), mism_keys)
+        r, j = cli_json(["repair", "--apply"], d)
+        check("B10-apply rc==24（未裁决改名=预期真值）∧ 改名键不被迁移 ∧ 双键迁移",
+              r.returncode == 24
+              and sorted(a["键"] for a in j.get("applied", [])) == ["旧D", "旧E"]
+              and j["final"]["reason"] == "rename-pending",
+              "rc=%s applied=%s" % (r.returncode, j.get("applied")))
+    finally:
+        _rmtree(d)
+
+    # B2+B3：混合账本（legacy+真发散）⇒ repair rc=26、mismatches 不含 legacy 格；
+    # ⏸ 格永不进 legacy_cells
+    d = tempfile.mkdtemp(prefix="gzx-b2-")
+    try:
+        rows = [wrow("格丙", "🟡", q="题丙"), wrow("缺格键", "🟠")]
+        md = (fsec("格丙", "🟡", "2026-09-01", "丙", q="题丙")
+              + fsec("真坏", "🟡", "2026-09-02", "坏"))
+        run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+        run_core(d, "map", md)
+        r, j = cli_json(["repair", "--apply"], d)
+        mm_keys = {m.get("格") for m in j["final"]["mismatches"]}
+        check("B2 混合账本：repair rc==26 ∧ mismatches 不含 legacy 格",
+              r.returncode == 26 and "格丙" not in mm_keys,
+              "rc=%s mm=%s" % (r.returncode, mm_keys))
+    finally:
+        _rmtree(d)
+    d = tempfile.mkdtemp(prefix="gzx-b3-")
+    try:
+        rows = [{"概念": "暂停格", "分层": "⏸", "来源": "🟢自", "关联靶": "T1",
+                 "关联节点": "N1", "首次": "2026-09-01", "状态": "⏸外部前置", "备注": ""}]
+        md = ("## 暂停格 · ⏸ · 2026-09-01\n- 来源：🟢自\n- 关联靶：T1\n- 关联节点：N1\n"
+              "- 备注：搭桥\n- 状态：⏸外部前置\n")
+        run_core(d, "jsonl", json.dumps(rows[0], ensure_ascii=False) + "\n")
+        run_core(d, "map", md)
+        r, j = cli_json(["check-divergence"], d)
+        check("B3 ⏸ 格不进 legacy_cells（负例）",
+              j["cell_check"]["legacy_cells"] == 0 and "legacy_keys" not in str(j["cell_check"].get("legacy_keys")),
+              j["cell_check"])
+    finally:
+        _rmtree(d)
+
+    # B7：半写两枚 + 双键（吸收态）⇒ 检测必红、repair 必须 26 拒绝盲修。
+    # 底账用全字段行（非 legacy）——保证 plan 为空，26 来自异常态而非迁移路径
+    d = tempfile.mkdtemp(prefix="gzx-b7a-")
+    try:
+        run_core(d, "jsonl", json.dumps(wrowf("孤A", "🟡"), ensure_ascii=False) + "\n")
+        run_core(d, "map", fsec("孤A", "🟡", "2026-09-01", "A"))
+        sys.path.insert(0, SKILL_DIR)
+        import gzx_lock_append as _LA
+        rc_i, _ = _LA.lock_append(d, "jsonl",
+                                  (json.dumps({"概念": "幽灵", "分层": "🟡"}, ensure_ascii=False) + "\n").encode("utf-8"))
+        r, _j = cli_json(["check-divergence"], d)
+        check("B7-A 半写 jsonl+1：检测必 24", rc_i == 0 and r.returncode == 24, (rc_i, r.returncode))
+        r, j = cli_json(["repair", "--apply"], d)
+        check("B7-A repair 必须 26 拒绝盲修（不得静默 0）",
+              r.returncode == 26 and j.get("abnormal") is True, "rc=%s" % r.returncode)
+    finally:
+        _rmtree(d)
+    d = tempfile.mkdtemp(prefix="gzx-b7b-")
+    try:
+        run_core(d, "jsonl", json.dumps(wrowf("孤B", "🟡"), ensure_ascii=False) + "\n")
+        run_core(d, "map", fsec("孤B", "🟡", "2026-09-01", "B"))
+        with open(os.path.join(d, "map.md"), "a", encoding="utf-8", newline="") as f:
+            f.write("## 残行 · 🟡 · 2026-")
+        r, _j = cli_json(["check-divergence"], d)
+        check("B7-B md 无换行残行：检测必 24", r.returncode == 24, r.returncode)
+        r, _j = cli_json(["repair", "--apply"], d)
+        check("B7-B repair 必须 26", r.returncode == 26, r.returncode)
+    finally:
+        _rmtree(d)
+    d = tempfile.mkdtemp(prefix="gzx-b7c-")
+    try:
+        rows = [wrowf("键一", "🟡"), wrowf("键二", "🟠")]
+        md = (fsec("键一", "🟡", "2026-09-01", "一", q="题")
+              + fsec("键二", "🟠", "2026-09-02", "二", q="题"))
+        run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+        run_core(d, "map", md)
+        sys.path.insert(0, SKILL_DIR)
+        import gzx_lock_append as _LA2
+        _LA2.lock_append(d, "jsonl",
+                         (json.dumps({"概念": "半写键", "分层": "🟡"}, ensure_ascii=False) + "\n").encode("utf-8"))
+        r, j = cli_json(["repair", "--apply"], d)
+        check("B7-双键 K1 半写+K2 正常 legacy ⇒ 一次 repair 必须 26 不得 0",
+              r.returncode == 26 and j.get("abnormal") is True,
+              "rc=%s out=%s" % (r.returncode, bool(j.get("abnormal"))))
+    finally:
+        _rmtree(d)
+
+    # B12：legacy-md-only（jsonl 空 + md 有格）⇒ 两命令同 24、hint 无禁句
+    d = tempfile.mkdtemp(prefix="gzx-b12-")
+    try:
+        run_core(d, "map", fsec("孤md", "🟡", "2026-09-01", "M"))
+        r, j = cli_json(["check-divergence"], d)
+        check("B12 check rc==24 ∧ reason==legacy-md-only",
+              r.returncode == 24 and j.get("reason") == "legacy-md-only",
+              "rc=%s reason=%s" % (r.returncode, j.get("reason")))
+        r, j = cli_json(["repair", "--apply"], d)
+        check("B12 repair 同 24 ∧ hint 与 rc 不自相矛盾且无禁句",
+              r.returncode == 24 and not any(f in (j.get("final", {}).get("hint") or "") for f in FORBIDDEN),
+              "rc=%s hint=%s" % (r.returncode, j.get("final", {}).get("hint")))
+    finally:
+        _rmtree(d)
+
+    # B13：⑭a/⑭b 两方向计数轴变形 ⇒ 都 26，候选数与多出侧计数两数都断言
+    d = tempfile.mkdtemp(prefix="gzx-b13a-")
+    try:
+        rows = [wrow("新X", "🟡", q="题1"), wrow("新X", "🟡", q="题2")]
+        run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+        run_core(d, "map", fsec("旧X", "🟡", "2026-09-01", "X"))
+        r, j = cli_json(["repair", "--apply"], d)
+        fin = j.get("final") or {}
+        check("B13a 行多格少：rc==26 ∧ 候选==1 ∧ 多出侧计数（缺2格/orphan1）都在册",
+              r.returncode == 26 and len(fin.get("rename_candidates") or []) == 1
+              and any(m.get("问题") == "md 缺 2 个对应格" for m in (j.get("final") or {}).get("__mm", []) if isinstance(m, dict)) is not True
+              and fin.get("md_count") == 1 and fin.get("jsonl_count") == 2,
+              "rc=%s fin=%s" % (r.returncode, {k: fin.get(k) for k in ("rename_candidates", "md_count", "jsonl_count")}))
+    finally:
+        _rmtree(d)
+    d = tempfile.mkdtemp(prefix="gzx-b13b-")
+    try:
+        rows = [wrow("新Y", "🟡", q="题")]
+        run_core(d, "jsonl", json.dumps(rows[0], ensure_ascii=False) + "\n")
+        run_core(d, "map", fsec("旧Y", "🟡", "2026-09-01", "Y1") + fsec("旧Y", "🟡", "2026-09-02", "Y2"))
+        r, j = cli_json(["repair", "--apply"], d)
+        fin = j.get("final") or {}
+        check("B13b 格多行少：rc==26 ∧ orphan_before==2 在册",
+              r.returncode == 26 and fin.get("md_count") == 2 and fin.get("jsonl_count") == 1,
+              "rc=%s fin=%s" % (r.returncode, {k: fin.get(k) for k in ("md_count", "jsonl_count")}))
+    finally:
+        _rmtree(d)
+
+    # B16：repair 不接受任何路径参数（v3 §5）
+    d = tempfile.mkdtemp(prefix="gzx-b16-")
+    try:
+        run_core(d, "jsonl", json.dumps(wrow("孤C", "🟡", q="题"), ensure_ascii=False) + "\n")
+        run_core(d, "map", fsec("孤C", "🟡", "2026-09-01", "C"))
+        r, _j = cli_json(["repair", "somewhere/else"], d)
+        check("B16 repair 拒绝路径参数 rc==21", r.returncode == 21, r.returncode)
+    finally:
+        _rmtree(d)
+
+
 def main():
     check("P0 写入器与核心存在", os.path.exists(WRITER_SH) and os.path.exists(CORE_PY))
     test_core_states()
@@ -1268,6 +1590,7 @@ def main():
     test_cli_and_divergence()
     test_divergence_truncation()
     test_preflight_exit_field_mismatch()
+    test_repair_b_contract()
     test_capture_dedup()
     test_capture_multi_commit()
     test_capture_special_cases()

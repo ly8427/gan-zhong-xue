@@ -115,8 +115,12 @@ def lock_append(gzx_dir, target, data, prepend_if_missing=None):
 
 def lock_append_map_pair(gzx_dir, md_data, jsonl_data):
     """同一把排他锁内依次追加 map.jsonl 与 map.md（D2 双地图互斥写入）。
-    锁提供单写者互斥防护，非跨文件事务原子；jsonl 包含全部元数据字段，
-    如遇写入中断导致发散，可据 jsonl 完好重建 md。"""
+    锁提供单写者互斥防护，**非跨文件事务原子**：两文件在同一 with 内以追加模式
+    先后写（jsonl 先、md 后，各带 fsync）——任一侧打开失败则零写入；写入中途
+    失败（返回 23）可能留下「jsonl+1 行 / md+0 格」的半写态（反方向不可构造）。
+    半写态**不可自动恢复**，也没有「据 jsonl 重建 md」的通用通路（旧格式行缺
+    叙述字段，重建会丢 md 独有内容）——恢复走人工：用数据目录 backups/ 里最近
+    两份副本盖回两文件，check-divergence 归 0 后再继续（board #136 v2.1-2/v3 §5④）。"""
     if not md_data or not jsonl_data:
         return 21, "empty md or jsonl payload"
     md_bytes = _to_bytes(md_data)

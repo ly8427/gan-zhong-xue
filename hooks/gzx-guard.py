@@ -1154,6 +1154,11 @@ def selftest():
         "env FOO=bar ~/.gan-zhong-xue/gzx-append.sh map",
         "FOO=bar bash ~/.gan-zhong-xue/gzx-append.sh map",
         "python3 '%s/gzx_cli.py' preflight" % _pkg_skill,
+        # issue #10 B（board #136 v3 §8-9）：repair --apply 放行路径按经审声明钉住
+        # （dsh #3390 三-7b：官方件名之后的词是官方件自己的参数；repair 的落盘
+        # 合法性由 CLI 自身保证——不接受路径参数、先备份、只追加、零重写）
+        "python3 '%s/gzx_cli.py' repair --apply" % _pkg_skill,
+        "python3 '%s/gzx_cli.py' repair" % _pkg_skill,
         # pi #3077 A1 / A2（dsh #3079 §2 表-4）：官方件紧跟启动器链的良性半保持放行
         "env '%s/gzx_cli.py' save-cell" % _pkg_skill,
         "python3 '%s/gzx_cli.py' save-cell" % _pkg_skill,

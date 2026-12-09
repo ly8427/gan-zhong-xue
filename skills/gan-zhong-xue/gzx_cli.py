@@ -12,7 +12,17 @@
   pending-add       从 stdin 追加到 pending.md（走写入器锁）
   pending-clear     锁内清空 pending.md
   check-divergence  按 (概念,分层) 将 map.jsonl 行与 map.md 格逐位配对、逐字段
-                    比对渲染面（重建+diff，D2 发散检测；计数/字段/孤立格均报）
+                    比对渲染面（重建+diff，D2 发散检测；计数/字段/孤立格均报；
+                    旧格式格(legacy)信息性归类、疑似改名单列候选——issue #10 B）
+  repair [--apply]  旧格式笔记一次性受控迁移（board #136 v3 定稿）：dry-run 只打印
+                    计划；--apply 先备份（数据目录 backups/ 0700，UTC 时间戳命名）
+                    →每键合成全字段行→与 save-cell 同型成对追加（jsonl +1 行、
+                    md +1 格，旧格原样保留），收尾复算发散。不重写任何已有内容；
+                    不合成 ABSTAIN（缺先猜/验证题的键列冲突待人工）；不接受任何
+                    路径参数。rc 由 (残余, diverged) 公式定：0 成功/零改动、
+                    21 用法/IO/备份失败（原语 23 映射 21）、24 发散待人工定夺
+                    （改名未裁决/legacy-md-only 预期真值）、26 有冲突或异常态
+                    （计划为空却有残余＝半写嫌疑，拒绝盲修）
 """
 
 import json
@@ -122,6 +132,68 @@ def _parse_md_heading_concept(line):
     return parts[0] if parts else None
 
 
+# ---------------------------------------------------------------------------
+# issue #10 B 阶段（board #136 v3 定稿，唯一实现依据）：md 侧扫描器与 legacy 契约
+# ---------------------------------------------------------------------------
+
+_MD_NARRATIVE_FIELDS = ("证据", "先猜", "顶点原理", "验证题", "用户更懂")
+
+# md 侧扫描器别名表（v3 §4）：归一顺序＝先剥标签尾部括号说明、再接受全角/半角冒号。
+# 「依据/原理」是旧别名；「靶」是旧暂停格标签（→关联靶）。别名表只服务判断面与
+# 冲突面，不改任何文件；未入表的标签一律落「未映射行」进冲突报告（D-5：不猜）。
+_MD_LABEL_ALIASES = {
+    "证据": "证据",
+    "依据": "证据",
+    "先猜": "先猜",
+    "顶点原理": "顶点原理",
+    "原理": "顶点原理",
+    "验证题": "验证题",
+    "底部验证题": "验证题",
+    "用户更懂": "用户更懂",
+    "状态": "状态",
+    "来源": "来源",
+    "备注": "备注",
+    "关联靶": "关联靶",
+    "靶": "关联靶",
+    "关联节点": "关联节点",
+}
+
+
+def _split_md_label(ln):
+    """「- 标签：值」→ (归一标签, 值)；非标签行/别名表外标签 → None。
+    归一＝先剥标签尾部括号说明（如「证据(脱敏)」→「证据」），再接受全角/半角
+    冒号（用户 B 规范①②：只用于判断，不改文件）。"""
+    if not ln.startswith("- "):
+        return None
+    m = re.match(r"^- (.*?)[：:](.*)$", ln)
+    if not m:
+        return None
+    label = m.group(1).strip()
+    label = re.sub(r"[（(][^）)]*[）)]$", "", label).strip()
+    canon = _MD_LABEL_ALIASES.get(label)
+    if canon is None:
+        return None
+    return canon, m.group(2).strip()
+
+
+def _strip_status_note(val):
+    """状态值同一行补充说明拆出（用户 B 规范③）：只用于判断，不改文件。"""
+    return re.sub(r"\s*[（(][^）)]*[）)]$", "", str(val)).strip()
+
+
+def _is_paused_row(tier, row):
+    """⏸ 判定：与配对循环 :205 同一句口径（分层为 ⏸ 或状态为 ⏸外部前置）。"""
+    return tier == "⏸" or row.get("状态") == "⏸外部前置"
+
+
+def _is_legacy_row(row):
+    """legacy 谓词（v3 §3，只按证据不按版本）：该键最新行缺任一叙述字段
+    （证据/先猜/顶点原理）且非 ⏸；⏸ 永不进 legacy_cells。"""
+    if _is_paused_row(row.get("分层"), row):
+        return False
+    return any(not row.get(f) for f in ("证据", "先猜", "顶点原理"))
+
+
 def _extract_md_section(md_path, concept, tier=None):
     """提取概念对应的 map.md 段落（tier 给出时按 (概念,分层) 双键精确命中）。
     按概念名称精确匹配（防止短名如 'Foo' 误抢 'Foo Bar'），
@@ -157,7 +229,26 @@ def _divergence_cell_check(map_rows, md_sections):
     倒序取最后会把旧行配到新格，实测误报；本注释即 2026-11-28 夹具实证）。
     逐字段比对渲染面：正常格渲染 证据/先猜/顶点原理/底部验证题/用户更懂/状态；
     ⏸ 暂停格渲染 来源/关联靶/关联节点/备注/状态——jsonl 有而渲染面没有的
-    字段（如正常格的备注）不比对，不做无据断言。mismatches 上限 10 条。"""
+    字段（如正常格的备注）不比对，不做无据断言。mismatches 上限 10 条。
+
+    issue #10 B 阶段契约（board #136 v3 定稿，唯一实现依据）：
+    - legacy 按该键**最新行**判定（缺任一叙述字段 证据/先猜/顶点原理 且非 ⏸，
+      复用同一句 is_paused 口径）；⏸ 永不进 legacy_cells；legacy 键仍配对待计
+      checked/paired，只跳字段 diff（契约否定句：不得在计数前对 legacy 行
+      continue——dsh #3394-2，加跳过分支会打红孤儿公式）；
+    - 有限规范化只对新格式格判断面生效（用户 PR #11 B 规范②③）：全角/半角
+      冒号同标签、标签括号说明剥除、状态值同行补充说明拆出；
+    - 改名候选＝未获认领 jsonl 行池 × 未被认领 md 格池按可复现规则 1:1 贪心
+      （同分层不同概念 ∨ 同概念不同分层；按键字典序；上限 min(两池)；判定
+      细则不得把 §1 WSL 形状判成 0 条候选——算例 3 条，grok #3425）。候选单独
+      返回（rename_candidates），不进 mismatches、不受 10 条封顶；orphan 按
+      候选数扣减成对残件；count_diverged 保持真实计数差（raw 行豁免不作用，
+      dsh #3420 §二/#3424 §二）。
+
+    返回 dict：checked / mismatches / truncated / orphan_md_before / orphan_md
+    （扣候选后）/ rename_candidates / legacy_keys / legacy_cells / legacy_tiers /
+    legacy_latest（键→最新行） / paired_sections（键→参与配对格列表，repair 收割用）。
+    """
     checked = 0
     mismatches = []
     paired = 0
@@ -182,45 +273,130 @@ def _divergence_cell_check(map_rows, md_sections):
         k = (parts[0], parts[1])
         secs_by.setdefault(k, []).append(sec)
 
+    # 改名候选（先于配对循环计算）：未获认领 jsonl 行池 × 未被认领 md 格池，
+    # 按可复现规则 1:1 贪心（同分层不同概念 ∨ 同概念不同分层；按键字典序；
+    # 上限 min(两池)；细则不得把 §1 WSL 形状判成 0 条候选——算例 3 条，grok #3425）。
+    # 候选单独返回，不进 mismatches、不受 10 条封顶（v2.2 补丁 1）。
+    left_rows = []
+    for k in key_order:
+        rs = rows_by.get(k, [])
+        ss = secs_by.get(k, [])
+        for r in rs[len(ss):]:
+            left_rows.append((k, r))
+    left_secs = []
+    for k in secs_by:
+        ss = secs_by[k]
+        rs = rows_by.get(k, [])
+        for s in ss[len(rs):]:
+            left_secs.append((k, s))
+    rename_candidates = []
+    used_secs = set()
+    cand_rows_by_key = {}
+    cap = min(len(left_rows), len(left_secs))
+    for i in sorted(range(len(left_rows)), key=lambda t: left_rows[t][0]):
+        if len(rename_candidates) >= cap:
+            break
+        k1 = left_rows[i][0]
+        for j in sorted(range(len(left_secs)), key=lambda t: left_secs[t][0]):
+            if j in used_secs:
+                continue
+            k2 = left_secs[j][0]
+            if k1[1] == k2[1] and k1[0] != k2[0]:
+                rule = "同分层不同概念"
+            elif k1[0] == k2[0] and k1[1] != k2[1]:
+                rule = "同概念不同分层"
+            else:
+                continue
+            rename_candidates.append({
+                "jsonl键": {"概念": k1[0], "分层": k1[1]},
+                "md标题键": {"概念": k2[0], "分层": k2[1]},
+                "规则": rule,
+            })
+            used_secs.add(j)
+            cand_rows_by_key[k1] = cand_rows_by_key.get(k1, 0) + 1
+            break
+
     label_normal = [("证据", "证据"), ("先猜", "先猜"), ("顶点原理", "顶点原理"),
                     ("验证题", "底部验证题"), ("用户更懂", "用户更懂"),
                     ("状态", "状态")]
     label_paused = [("来源", "来源"), ("关联靶", "关联靶"),
                     ("关联节点", "关联节点"), ("备注", "备注"),
                     ("状态", "状态")]
+    legacy_keys = []
+    legacy_latest = {}
+    legacy_tiers = {}
+    paired_sections = {}
     for k in key_order:
         rs = rows_by.get(k, [])
         ss = secs_by.get(k, [])
-        if len(ss) < len(rs):
+        latest = rs[-1] if rs else None
+        is_legacy = latest is not None and _is_legacy_row(latest)
+        if is_legacy:
+            legacy_keys.append(k)
+            legacy_latest[k] = latest
+        surplus = len(rs) - len(ss)
+        # 「md 缺格」条目：改名候选**完全解释**的键（该键剩余行全部被候选认领）
+        # 不写「md 缺格」——改名单独报（用户 B 规范③「不要写 md 缺格」）；部分
+        # 解释（如 ⑭a 两行一候选）仍保留条目，残余/26 由真实计数差兜底。
+        rename_fully_explains = (surplus > 0
+                                 and cand_rows_by_key.get(k, 0) == surplus)
+        if surplus > 0 and not rename_fully_explains:
             if len(mismatches) >= 10:
                 truncated = True
             else:
                 mismatches.append({"格": k[0], "分层": k[1],
-                                   "问题": "md 缺 %d 个对应格" % (len(rs) - len(ss))})
+                                   "问题": "md 缺 %d 个对应格" % surplus})
+        paired_sections[k] = ss[:len(rs)]
         for idx, row in enumerate(rs):
             if idx >= len(ss):
                 break
             sec = ss[idx]
             checked += 1
-            paired += 1
-            is_paused = k[1] == "⏸" or row.get("状态") == "⏸外部前置"
-            for key, label in (label_paused if is_paused else label_normal):
+            paired += 1          # 计数在字段循环之前——legacy 只跳 diff，不得先 continue
+            if is_legacy:
+                continue
+            row_is_paused = _is_paused_row(k[1], row)
+            for key, label in (label_paused if row_is_paused else label_normal):
                 if key not in row:
                     continue
-                prefix = "- %s：" % label
+                expected = str(row[key])
+                label_canon = _MD_LABEL_ALIASES.get(label, label)
                 actual = None
                 for ln in sec:
-                    if ln.startswith(prefix):
-                        actual = ln[len(prefix):]
+                    parts = _split_md_label(ln)
+                    if parts is not None and parts[0] == label_canon:
+                        actual = parts[1]
                         break
-                if actual is None or actual != str(row[key]):
+                if key == "状态" and actual is not None:
+                    hit = _strip_status_note(actual) == _strip_status_note(expected)
+                else:
+                    hit = actual == expected
+                if not hit:
                     if len(mismatches) >= 10:
                         truncated = True      # 明细封顶：只停止记录，配对继续——孤立格数才算得准
                     else:
                         mismatches.append({"格": k[0], "分层": k[1], "字段": label,
-                                           "jsonl": str(row[key]), "md": actual})
-    orphan_md = max(0, len(md_sections) - paired)
-    return checked, mismatches, orphan_md, truncated
+                                           "jsonl": expected, "md": actual})
+    orphan_md_before = max(0, len(md_sections) - paired)
+    orphan_md = max(0, orphan_md_before - len(rename_candidates))
+    legacy_cells = 0
+    for k in legacy_keys:
+        n = min(len(rows_by.get(k, [])), len(secs_by.get(k, [])))
+        legacy_cells += n
+        legacy_tiers[k[1]] = legacy_tiers.get(k[1], 0) + n
+    return {
+        "checked": checked,
+        "mismatches": mismatches,
+        "truncated": truncated,
+        "orphan_md_before": orphan_md_before,
+        "orphan_md": orphan_md,
+        "rename_candidates": rename_candidates,
+        "legacy_keys": legacy_keys,
+        "legacy_cells": legacy_cells,
+        "legacy_tiers": legacy_tiers,
+        "legacy_latest": legacy_latest,
+        "paired_sections": paired_sections,
+    }
 
 
 def _divergence_report(gzx_dir):
@@ -242,32 +418,69 @@ def _divergence_report(gzx_dir):
     if curr is not None:
         sections.append(curr)
 
-    checked, mismatches, orphan_md, truncated = _divergence_cell_check(map_rows, sections)
+    cc = _divergence_cell_check(map_rows, sections)
     count_diverged = md_count != jsonl_total
-    diverged = count_diverged or bool(mismatches) or orphan_md > 0
+    # v3 §4 单一算术（dsh #3420 §二 定稿四行，#3428 逐行确认）：
+    #   raw       = count_diverged ∨ orphan_md>0 ∨ mismatches 非空 （豁免不作用于本行）
+    #   残余       = 0 if (jsonl_total==0 ∧ md_count>0) else raw    （legacy-md-only 整支豁免：
+    #               计数与 orphan 同时归零——只归零计数会让 orphan 顶出来 ⇒26）
+    #   diverged  = raw ∨ rename_candidates 非空                    （改名未裁决仍 true）
+    #   rc(repair)= 26 if 残余≠0 else (24 if diverged else 0)        （check-divergence 仍 0/24）
+    raw = count_diverged or cc["orphan_md"] > 0 or bool(cc["mismatches"])
+    legacy_md_only = jsonl_total == 0 and md_count > 0
+    residual = 0 if legacy_md_only else (1 if raw else 0)
+    diverged = raw or bool(cc["rename_candidates"])
     rep = {
         "diverged": diverged,
+        "residual": bool(residual),
         "md_count": md_count,
         "jsonl_count": jsonl_total,
         "jsonl_bad_lines": bad_lines,
         "cell_check": {
-            "checked": checked,
-            "mismatches": mismatches,
-            "mismatches_truncated": truncated,
-            "orphan_md_cells": orphan_md,
+            "checked": cc["checked"],
+            "mismatches": cc["mismatches"],
+            "mismatches_truncated": cc["truncated"],
+            "orphan_md_cells": cc["orphan_md"],
+            "orphan_md_before_candidates": cc["orphan_md_before"],
+            "legacy_cells": cc["legacy_cells"],
+            "legacy_tiers": cc["legacy_tiers"],
+            "legacy_keys": [list(k) for k in cc["legacy_keys"]],
+            "rename_candidates": cc["rename_candidates"],
         },
     }
-    if diverged:
-        if jsonl_total == 0 and md_count > 0:
-            rep["reason"] = "legacy-md-only"
-            rep["hint"] = "检测到遗留 md-only 格（map.jsonl 为空）；无需迁移，新格将同时写入两侧"
-        elif mismatches and not count_diverged:
-            rep["reason"] = "field-mismatch"
-            rep["hint"] = "格数一致但字段比对不符（cell_check.mismatches）；以 map.jsonl 为准修正 map.md 对应格"
+    # reason 计算移出 diverged 门（#3409-①）：diverged==False 也要能产 reason。
+    # 优先序 legacy-md-only > rename-pending > legacy-present > count/field-mismatch
+    # （rename-pending/legacy-present 仅残余==0 可命中；count/field-mismatch 仅
+    #  残余≠0 可命中；干净账本缺省不出键——dsh #3424 §三，grok #3425 确认）。
+    reason = None
+    hint = None
+    if legacy_md_only:
+        reason = "legacy-md-only"
+        hint = "检测到遗留 md-only 格（map.jsonl 为空）；无需迁移，新格将同时写入两侧"
+    elif residual == 0 and cc["rename_candidates"]:
+        reason = "rename-pending"
+        hint = "疑似改名候选已列出（cell_check.rename_candidates）；人工定夺后才可能收敛，repair 不自动改名"
+    elif residual == 0 and not diverged and cc["legacy_cells"]:
+        reason = "legacy-present"
+        hint = ("旧格式格 %d 个（cell_check.legacy_cells）；信息性报告——迁移用 "
+                "gzx_cli.py repair（先备份、只追加、不重写）" % cc["legacy_cells"])
+    elif residual != 0:
+        if cc["mismatches"] and not count_diverged:
+            reason = "field-mismatch"
+            hint = ("格数一致但字段比对不符（cell_check.mismatches）；不得就地改写 map.md——"
+                    "旧格式格用 repair 迁移，其余经 save-cell 以新行追加对齐")
+        elif cc["legacy_cells"] or cc["rename_candidates"] or cc["orphan_md"] > 0:
+            reason = "count-mismatch"
+            hint = ("map.md(%d 格) 与 map.jsonl(%d 行) 不一致；存在旧格式格/未配对格/疑似改名，"
+                    "不可据 map.jsonl 无损重建——用 repair 查看迁移计划或人工处理"
+                    % (md_count, jsonl_total))
         else:
-            rep["reason"] = "count-mismatch"
-            rep["hint"] = "map.md(%d 格) 与 map.jsonl(%d 行) 不一致；map.jsonl 已包含全部字段(含证据/顶点原理/用户更懂)，可据其无损重建 map.md" % (
-                md_count, jsonl_total)
+            reason = "count-mismatch"
+            hint = ("map.md(%d 格) 与 map.jsonl(%d 行) 不一致；map.jsonl 各行均为全字段行，"
+                    "可据其无损重建 map.md" % (md_count, jsonl_total))
+    if reason is not None:
+        rep["reason"] = reason
+        rep["hint"] = hint
     return rep
 
 
@@ -531,6 +744,293 @@ def cmd_pending_clear(gzx_dir):
     return rc
 
 
+# ---------------------------------------------------------------------------
+# issue #10 B 阶段：repair（board #136 v3 §5 定稿；两边成对追加、零重写）
+# ---------------------------------------------------------------------------
+
+def _harvest_section_narrative(sec):
+    """md 侧扫描器（v3 §4）：格内标签行 → 别名表归一 → 叙述字段收割。
+    未映射行（别名表外标签、无标签叙述）与备注/关联靶类带值行分开收集，
+    供冲突报告（D-5：无法确定归属的不动、不猜）。只读，不改文件。
+    返回 (叙述字段dict, 未映射行list, 非收割带值行list)。"""
+    got = {}
+    unmapped = []
+    carried = []
+    for ln in sec:
+        if not ln.startswith("- "):
+            continue
+        parts = _split_md_label(ln)
+        if parts is None:
+            unmapped.append(ln)
+            continue
+        canon, val = parts
+        if canon in _MD_NARRATIVE_FIELDS:
+            got.setdefault(canon, val)
+        elif canon in ("备注", "关联靶"):
+            carried.append(ln)
+        # 状态/来源/关联节点 由最新行自带，不收割、不记冲突
+    return got, unmapped, carried
+
+
+def _render_full_row(row):
+    """按 save-cell 同一渲染面把全字段行渲染成 md 格。缺字段的键在 repair 里
+    走冲突（D-6），不经此函数——本函数不做任何 ABSTAIN 合成（v3 §5⑤）。"""
+    first = _single_line(row.get("首次")) or _today()
+    md_lines = [
+        "## %s · %s · %s" % (row["概念"], row["分层"], first),
+        "- 证据：%s" % row.get("证据", ""),
+        "- 先猜：%s" % row.get("先猜", ""),
+        "- 顶点原理：%s" % row.get("顶点原理", ""),
+        "- 底部验证题：%s" % row.get("验证题", ""),
+        "- 用户更懂：%s" % row.get("用户更懂", "无"),
+        "- 状态：%s" % row.get("状态", ""),
+        "",
+    ]
+    jsonl_line = json.dumps(row, ensure_ascii=False) + "\n"
+    md_block = "\n".join(md_lines) + "\n"
+    return md_block, jsonl_line
+
+
+def _plan_repair_items(gzx_dir, rep):
+    """v3 §5③ 计划：每个待迁移键＝该键**最新行**（legacy、非改名候选、有参与
+    配对格）＋md 侧扫描器收获叙述 → 合成全字段行 → save-cell 同型成对追加。
+    收割后仍缺 证据/先猜/顶点原理/验证题 的键不迁移、列冲突（D-6 默认保留旧
+    格式；人工确认后经 save-cell 以 ABSTAIN 常量显式填再迁移）。用户更懂缺省
+    「无」（save-cell 同款默认，非弃权声明）。返回 (items, conflicts)。"""
+    md_path = os.path.join(gzx_dir, "map.md")
+    jsonl_path = os.path.join(gzx_dir, "map.jsonl")
+    map_rows, _, _ = _parse_jsonl(jsonl_path)
+    rows_by = {}
+    for row in map_rows:
+        k = (row.get("概念"), row.get("分层"))
+        if not k[0] or not k[1]:
+            continue
+        rows_by.setdefault(k, []).append(row)
+    sections = []
+    curr = None
+    for ln in _read_lines(md_path):
+        if ln.startswith("## "):
+            if curr is not None:
+                sections.append(curr)
+            curr = [ln]
+        elif curr is not None:
+            curr.append(ln)
+    if curr is not None:
+        sections.append(curr)
+    secs_by = {}
+    for sec in sections:
+        parts = _parse_md_heading_parts(sec[0]) if sec else None
+        if not parts or len(parts) < 2:
+            continue
+        secs_by.setdefault((parts[0], parts[1]), []).append(sec)
+
+    rename_jsonl_keys = set()
+    for c in rep["cell_check"]["rename_candidates"]:
+        jk = c["jsonl键"]
+        rename_jsonl_keys.add((jk["概念"], jk["分层"]))
+
+    items = []
+    conflicts = []
+    for kk in rep["cell_check"]["legacy_keys"]:
+        k = (kk[0], kk[1])
+        if k in rename_jsonl_keys:
+            continue            # v3 §5⑥：未裁决改名键不动
+        rs = rows_by.get(k, [])
+        ss = secs_by.get(k, [])
+        n = min(len(rs), len(ss))
+        if n <= 0:
+            continue            # 无参与配对格：归残余/候选面，不在迁移计划内
+        latest = dict(rs[-1])
+        harvest = {}
+        unmapped = []
+        carried = []
+        for sec in ss[:n]:
+            h, u, e = _harvest_section_narrative(sec)
+            for f, v in h.items():
+                harvest.setdefault(f, v)
+            unmapped.extend(u)
+            carried.extend(e)
+        missing = [f for f in ("证据", "先猜", "顶点原理", "验证题")
+                   if not harvest.get(f) and not latest.get(f)]
+        if missing:
+            conflicts.append({"键": k[0], "分层": k[1], "缺字段": missing,
+                              "未映射行": unmapped, "带值未收割行": carried,
+                              "处置": "默认保留旧格式；人工确认后经 save-cell 以 ABSTAIN 显式填再迁移"})
+            continue
+        for f in _MD_NARRATIVE_FIELDS:
+            if not latest.get(f):
+                latest[f] = harvest.get(f, "无" if f == "用户更懂" else "")
+        md_block, jsonl_line = _render_full_row(latest)
+        items.append({"键": k[0], "分层": k[1],
+                      "jsonl_bytes": len(jsonl_line.encode("utf-8")),
+                      "md_bytes": len(md_block.encode("utf-8")),
+                      "row": latest, "md_block": md_block, "jsonl_line": jsonl_line})
+    items.sort(key=lambda it: (it["键"], it["分层"]))
+    conflicts.sort(key=lambda c: (c["键"], c["分层"]))
+    return items, conflicts
+
+
+def _backup_both(gzx_dir):
+    """D-4：备份 map.md/map.jsonl 到数据目录 backups/（0700），UTC 时间戳命名，
+    同秒冲突加 _1/_2；两文件都成功才继续，任一失败删除已建份并报错
+    （备份发生在任何写入之前，原文件本就未动）。返回 (路径list, 错误str)。"""
+    backups_dir = os.path.join(gzx_dir, "backups")
+    os.makedirs(backups_dir, exist_ok=True)
+    try:
+        os.chmod(backups_dir, 0o700)
+    except OSError:
+        pass
+    ts = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    made = []
+    for name in ("map.md", "map.jsonl"):
+        base = os.path.join(backups_dir, "%s.%sZ.bak" % (name, ts))
+        path = None
+        for suffix in ("", "_1", "_2"):
+            cand = base + suffix
+            if not os.path.exists(cand):
+                path = cand
+                break
+        if path is None:
+            for p in made:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+            return None, "backup name collision for %s (same-second _1/_2 taken)" % name
+        try:
+            shutil.copy2(os.path.join(gzx_dir, name), path)
+        except OSError as e:
+            for p in made:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+            return None, "backup failed for %s: %s" % (name, e)
+        made.append(path)
+    return made, None
+
+
+def cmd_repair(gzx_dir, apply=False):
+    """issue #10 B 阶段 repair（board #136 v3 §5 定稿）。dry-run 只打印计划
+    （行数/字节数/键/冲突清单），不建备份不写盘；--apply 先备份→每键成对追加
+    （save-cell 同型 lock_append_map_pair：jsonl +1 行、md +1 格，旧格原样保留）
+    →收尾无条件复算发散。不重写任何已有内容；不合成 ABSTAIN；不清除疑似改名；
+    rc 由 (残余, diverged) 公式定：0 成功/零改动、21 用法/IO/备份失败（原语 23
+    映射 21）、24 发散待人工定夺（改名未裁决/legacy-md-only 预期真值）、26 有
+    冲突或异常态。计划为空 ∧ 残余≠0 ⇒ 异常态（半写嫌疑）exit 26 拒绝盲修；
+    人工恢复＝本轮 backups/ 两份副本盖回 → check-divergence 回 0 → 再跑 repair。"""
+    rep = _divergence_report(gzx_dir)
+    residual = bool(rep.get("residual"))
+    diverged = bool(rep.get("diverged"))
+    items, conflicts = _plan_repair_items(gzx_dir, rep)
+
+    def _rc_from(rep_now):
+        return 26 if rep_now.get("residual") else (24 if rep_now.get("diverged") else 0)
+
+    if not apply:
+        out = {
+            "mode": "dry-run",
+            "residual": residual,
+            "diverged": diverged,
+            "would_apply": bool(items),
+            "plan": [{k: it[k] for k in ("键", "分层", "jsonl_bytes", "md_bytes")}
+                     for it in items],
+            "conflicts": conflicts,
+            "rename_candidates": rep["cell_check"]["rename_candidates"],
+            "legacy_cells": rep["cell_check"]["legacy_cells"],
+            "rc_if_applied_formula": _rc_from(rep),
+            "hint": "dry-run 只读：未建备份、未写盘；--apply 才落盘（先备份）",
+        }
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 26 if residual else (24 if diverged else 0)
+
+    if not items:
+        if residual:
+            out = {
+                "mode": "apply",
+                "ok": False,
+                "abnormal": True,
+                "reason": rep.get("reason"),
+                "hint": rep.get("hint"),
+                "plan": [],
+                "residual": residual,
+                "final": {"diverged": diverged, "residual": residual,
+                          "reason": rep.get("reason"), "hint": rep.get("hint"),
+                          "md_count": rep.get("md_count"),
+                          "jsonl_count": rep.get("jsonl_count"),
+                          "legacy_cells": rep["cell_check"]["legacy_cells"],
+                          "rename_candidates": rep["cell_check"]["rename_candidates"]},
+                "diagnosis": ("计划为空却有残余——异常态（含半写嫌疑：jsonl+1/md+0 或 "
+                              "md 尾部无换行残行）；拒绝盲修"),
+                "recovery": ("人工恢复＝用数据目录 backups/ 里最近两份副本盖回 map.md 与 "
+                             "map.jsonl，check-divergence 回 0 后再跑 repair"),
+            }
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return 26
+        out = {
+            "mode": "apply",
+            "ok": True,
+            "applied": [],
+            "appended": 0,
+            "backups": None,
+            "conflicts": conflicts,
+            "final": {"diverged": diverged, "residual": residual,
+                      "reason": rep.get("reason"), "hint": rep.get("hint"),
+                      "legacy_cells": rep["cell_check"]["legacy_cells"],
+                      "rename_candidates": rep["cell_check"]["rename_candidates"]},
+            "message": "计划为空：零写入、零备份（rc 仍按公式）",
+        }
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return _rc_from(rep)
+
+    backups, err = _backup_both(gzx_dir)
+    if err:
+        sys.stderr.write("gzx-cli: %s\n" % err)
+        return 21
+    applied = []
+    for it in items:
+        rc, msg = lock_append_map_pair(gzx_dir, it["md_block"], it["jsonl_line"])
+        if rc != 0:
+            sys.stderr.write("gzx-cli: repair append failed for %s|%s (rc=%d): %s\n"
+                             % (it["键"], it["分层"], rc, msg))
+            out = {
+                "mode": "apply",
+                "ok": False,
+                "failed_key": {"键": it["键"], "分层": it["分层"]},
+                "applied_before_failure": applied,
+                "backups": backups,
+                "recovery": ("写入失败（原语 rc=%d 映射 21）：人工恢复＝用本轮 backups/ "
+                             "两份副本盖回两个文件，check-divergence 回 0 后再跑 repair" % rc),
+            }
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return 21
+        applied.append({"键": it["键"], "分层": it["分层"]})
+
+    rep2 = _divergence_report(gzx_dir)     # 无条件复算（不看计划是否为空）
+    out = {
+        "mode": "apply",
+        "ok": True,
+        "applied": applied,
+        "appended": len(applied) * 2,
+        "backups": backups,
+        "conflicts": conflicts,
+        "final": {
+            "diverged": rep2.get("diverged"),
+            "residual": rep2.get("residual"),
+            "reason": rep2.get("reason"),
+            "hint": rep2.get("hint"),
+            "md_count": rep2.get("md_count"),
+            "jsonl_count": rep2.get("jsonl_count"),
+            "legacy_cells": rep2["cell_check"]["legacy_cells"],
+            "rename_candidates": rep2["cell_check"]["rename_candidates"],
+            "mismatches": rep2["cell_check"]["mismatches"],
+            "orphan_md_cells": rep2["cell_check"]["orphan_md_cells"],
+        },
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return _rc_from(rep2)
+
+
 def cmd_check_divergence(gzx_dir):
     rep = _divergence_report(gzx_dir)
     print(json.dumps(rep, ensure_ascii=False))
@@ -554,7 +1054,8 @@ def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if not args:
         sys.stderr.write(
-            "usage: gzx_cli.py <preflight|cell <concept>|save-cell|pending-add|pending-clear|check-divergence>\n"
+            "usage: gzx_cli.py <preflight|cell <concept>|save-cell|pending-add|pending-clear|"
+            "check-divergence|repair [--apply]>\n"
         )
         return 21
     gzx_dir = _gzx_dir()
@@ -575,6 +1076,14 @@ def main(argv=None):
         return cmd_pending_clear(gzx_dir)
     if sub == "check-divergence":
         return cmd_check_divergence(gzx_dir)
+    if sub == "repair":
+        # v3 §5：repair 不接受任何路径参数（目标只从 GZX_DIR 派生——官方件
+        # 自校验信任面压到最小）；唯一可选参数是 --apply。
+        extra = args[1:]
+        if extra and extra != ["--apply"]:
+            sys.stderr.write("gzx-cli: repair 只接受可选的 --apply（不接受任何路径参数）\n")
+            return 21
+        return cmd_repair(gzx_dir, apply=bool(extra))
     sys.stderr.write("gzx-cli: unknown subcommand: %s\n" % sub)
     return 21
 

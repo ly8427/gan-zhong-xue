@@ -9,11 +9,14 @@
   - `skills/gan-zhong-xue/gzx_cli.py`：聚合 CLI，将初始化、`preflight`、双地图校验与同锁写入收口到单次调用，减少模型手搓多条命令与转义失误。
   - `skills/gan-zhong-xue/gzx-append.sh`：Bash 写入器入口（优先 `flock(1)`，无 `flock(1)` 时回落 `gzx_lock_append.py`；四态退出码 `0/21/22/23`）。
 - **单一事实来源与发散检测（D2）**：
-  - `gzx_cli.py save-cell` 在排他锁保护下顺序追加 `map.jsonl` 与渲染后的 `map.md`。为保证单一事实来源与可自愈性，`map.jsonl` 现已实现与 `map.md` 全字段模式对齐（含 `证据`、`顶点原理`、`用户更懂`），支持从 jsonl 无损重建 markdown。
+  - `gzx_cli.py save-cell` 在排他锁保护下顺序追加 `map.jsonl` 与渲染后的 `map.md`。`map.jsonl` 与 `map.md` 全字段模式对齐（含 `证据`、`顶点原理`、`用户更懂`），**对全字段行**可据 jsonl 无损重建 markdown——该承诺**不适用于旧格式行（legacy）**：v1.2.0 之前的行缺叙述字段、md 独有叙述不进 jsonl，据 jsonl 重建会丢 md 独有内容（issue #10 的根因）。legacy 的归类与迁移见下方「legacy 分类与 repair（issue #10 B）」。
+  - **半写窗口（已知限制，save-cell 与 repair 同源）**：`lock_append_map_pair` 提供单写者互斥、**非跨文件事务原子**——jsonl 先写并 fsync、md 后写并 fsync，写入中途失败（原语 rc=23）可能留下「jsonl+1 行 / md+0 格」的半写态（反方向不可构造）。半写态**不可自动恢复**；人工恢复＝用数据目录 `backups/` 里最近两份副本**盖回**两个文件（这是人对文件的原地覆盖、留痕操作，执行者是人不是命令，与 append-only 条款不冲突），`check-divergence` 归 0 后再继续。
+  - **legacy 分类与 repair（issue #10 B，board #136 v3 定稿）**：检查器把旧格式格（该键最新行缺 证据/先猜/顶点原理 且非 ⏸）归入 `cell_check.legacy_cells` 信息性报告（reason=`legacy-present`，不触发发散）；判断面有限规范化只对新格式格生效（全角/半角冒号同标签、标签括号说明剥除、状态值同行说明拆出——**只用于判断，不改文件**）；标题概念名/分层与 jsonl 键对不上的格单列 `cell_check.rename_candidates`（疑似改名候选，**只报告不自动猜**，未裁决时 diverged 仍为 true）。`gzx_cli.py repair [--apply]` 是唯一官方迁移路径：dry-run 只打印计划；`--apply` 先把两文件备份进数据目录 `backups/`（0700、UTC 时间戳命名），每个待迁移键取最新 jsonl 行＋md 侧扫描器收获的叙述合成**全字段新行**，与 save-cell 同型**成对追加**（jsonl +1 行、md +1 格）——**不重写、不删除、不重排任何已有行/格**（零丢失由「什么都没重写」构造性保证）；不合成 ABSTAIN（收割后仍缺 先猜/验证题 的键列冲突待人工，默认保留旧格式）；不清除疑似改名裁决。退出码由 (残余, diverged) 公式定：`0` 成功/零改动、`21` 用法/IO/备份失败（原语 23 映射 21）、`24` 发散但属预期真值（改名未裁决、legacy-md-only）、`26` 有冲突或异常态（计划为空却有残余＝半写嫌疑，拒绝盲修）。已写入内容无法自动回滚——journal/边界回滚是独立机制层欠账（D12），本期人工恢复路径见上文半写窗口。
   - `gzx_cli.py check-divergence`（及 `preflight`）做两级发散检测：
     - 计数级：`map.md` `^## ` 格数 vs `map.jsonl` 行数；
     - 字段级（重建 + diff）：jsonl 每行按 `(概念, 分层)` 与 md 格**按追加顺序逐位配对**，逐字段比对渲染面（正常格比对 证据/先猜/顶点原理/底部验证题/用户更懂/状态；⏸ 暂停格比对 来源/关联靶/关联节点/备注/状态），明细进 `cell_check.mismatches`；
-    - 一致时返回 0；计数不匹配、字段不符（`field-mismatch`）或 md 孤立格（`orphan_md_cells > 0`）返回专用退出码 **24** 并输出两侧差异与从 `map.jsonl` 重建的指引（mismatches 明细上限 10 条防刷屏，超出截断）；
+    - 一致时返回 0；发散（计数不匹配、字段不符 `field-mismatch`、md 孤立格、疑似改名未裁决）返回专用退出码 **24** 并输出两侧差异与 `hint` 指引（mismatches 明细上限 10 条防刷屏，超出截断）。`hint` 按 `reason` 分支给出：涉及旧格式格/未配对格/疑似改名时**不会**指引「从 jsonl 重建」（那样会丢 md 独有内容），指向 `repair` 或人工处理；`reason` 计算**不**以 diverged 为前提（`diverged==false` 的干净/纯 legacy 账本也有 reason 或缺省不出键）；
+    - `preflight` 口径：**不写 map/pending**（它只读取账本与打印 JSON；首次运行会 bootstrap 复制写入器脚本文件到数据目录，这是安装行为，不是对账本的写入）；
     - 缺少依赖或文件不可读返回 21/22。
   - `gzx_cli.py cell`：同概念跨多个分层时返回 `ambiguous: true` 并以退出码 **25** 拒绝静默取格（`cell <概念> <分层>` 按 (概念, 分层) 精确取格），杜绝跨层 last-wins 取错验证题。
 

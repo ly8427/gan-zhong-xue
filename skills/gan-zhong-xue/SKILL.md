@@ -76,14 +76,15 @@ python3 '<SKILL_DIR>/gzx_cli.py' preflight
 退出码约定：`0` = 两侧一致；**`24` = 检测到发散（map.md 与 map.jsonl 记录不一致）——这是检测结论，按下面发散分支处理，不是命令本身崩溃**；`21/22` = 命令用法或文件层错误；`25`（仅 `cell`）= 同概念跨多分层歧义。
 
 根据返回的 JSON 依次处理：
-- **`divergence.diverged == true`**：若 `reason == "count-mismatch"`，当场向用户报告两侧计数（`md_count` vs `jsonl_count`）及提示，不静默忽略；若为 `field-mismatch`，按 `cell_check.mismatches` 以 map.jsonl 为准修正 map.md 对应格；若为 `legacy-md-only` 则仅读取 `legacy_md` 作历史参考，不迁移旧格。
+- **`divergence.diverged == true`**：先看 `reason`——`legacy-md-only`：仅读取 `legacy_md` 作历史参考，不迁移旧格；`rename-pending`：把 `cell_check.rename_candidates` 候选列给用户人工定夺，**不得自动改名、不得自动迁移**；`field-mismatch` / `count-mismatch`：当场向用户报告（`cell_check.mismatches` / 两侧计数 `md_count` vs `jsonl_count`）及 `hint`，**禁止就地改写 map.md，禁止「以 map.jsonl 为准修正」**——旧格式格用 `python3 '<SKILL_DIR>/gzx_cli.py' repair --dry-run` 查看迁移计划，确认后 `repair --apply`（先自动备份、只追加、不覆盖旧行），其余差异经 `save-cell` 以新行追加对齐后人工核对。
+- **`divergence.diverged == false` 且 `reason == "legacy-present"`**：账本一致但存在旧格式格（`cell_check.legacy_cells`），属信息性报告；需要迁移时同样走 `repair --dry-run` → `--apply`，旧格原文保留为历史。
 - **`pending.count > 0`**：先问用户是否继续上次未挖完的点；只有用户**明确说“不要了”**时，才用 `python3 '<SKILL_DIR>/gzx_cli.py' pending-clear` 清空。
 - **`candidates.count > 0`**：口头提醒“最近有 N 个提交待回看”，询问是否挑一个挖（台账只增不删）。
 - **`map.concepts` / `map.paused_by_target`**：若本次目标命中旧的 `待复验` 格，优先复验那格；若需查看某格 `map.md` 细节或复验原题，运行：
   ```bash
   python3 '<SKILL_DIR>/gzx_cli.py' cell '<概念>'
   ```
-  若返回 `ambiguous: true`（同概念跨多个分层，退出码 25），改用 `cell '<概念>' '<分层>'` 精确取格——**绝不跨层静默取格**（跨时间裁判会取错题）。复验取题与 `⏸` 按靶 ID 调度细则见 [references/branches.md](references/branches.md)。
+  若返回 `ambiguous: true`（同概念跨多个分层，退出码 25），改用 `cell '<概念>' '<分层>'` 精确取格——**绝不跨层静默取格**（跨时间裁判会取错题）。**同一键多格时以最后一格为准**：repair 迁移后旧行/旧格保留为历史，`cell` 取到的已是新格；若用 `grep` 直读 map.md，同一键会双命中且旧格在前——别拿旧格当现状。md 尾部无换行的截断标题行**不属于任何格**（读面跳过它），但检测面仍计一格——遇到它说明上次写入半途中断，按 `repair` 的诊断处理（人工恢复＝用数据目录 `backups/` 里最近两份副本盖回）。复验取题与 `⏸` 按靶 ID 调度细则见 [references/branches.md](references/branches.md)。
 
 ### 第 0 步：定靶与持久靶 ID
 
