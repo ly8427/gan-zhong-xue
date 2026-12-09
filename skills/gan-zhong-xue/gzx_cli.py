@@ -14,8 +14,10 @@
   check-divergence  按 (概念,分层) 将 map.jsonl 行与 map.md 格逐位配对、逐字段
                     比对渲染面（重建+diff，D2 发散检测；计数/字段/孤立格均报；
                     旧格式格(legacy)信息性归类、疑似改名单列候选——issue #10 B）
-  repair [--apply]  旧格式笔记一次性受控迁移（board #136 v3 定稿）：dry-run 只打印
-                    计划；--apply 先备份（数据目录 backups/ 0700，UTC 时间戳命名）
+  repair [--dry-run|--apply]
+                    旧格式笔记一次性受控迁移（board #136 v3 定稿）：不带参数或
+                    --dry-run 只打印计划；--apply 先备份（数据目录 backups/
+                    0700，UTC 时间戳命名）
                     →每键合成全字段行→与 save-cell 同型成对追加（jsonl +1 行、
                     md +1 格，旧格原样保留），收尾复算发散。不重写任何已有内容；
                     不合成 ABSTAIN（缺先猜/验证题的键列冲突待人工）；不接受任何
@@ -1055,7 +1057,7 @@ def main(argv=None):
     if not args:
         sys.stderr.write(
             "usage: gzx_cli.py <preflight|cell <concept>|save-cell|pending-add|pending-clear|"
-            "check-divergence|repair [--apply]>\n"
+            "check-divergence|repair [--dry-run|--apply]>\n"
         )
         return 21
     gzx_dir = _gzx_dir()
@@ -1078,7 +1080,7 @@ def main(argv=None):
         return cmd_check_divergence(gzx_dir)
     if sub == "repair":
         # v3 §5：repair 不接受任何路径参数（目标只从 GZX_DIR 派生——官方件
-        # 自校验信任面压到最小）。可 accepted：不带参数（=dry-run）、--dry-run
+        # 自校验信任面压到最小）。可接受三种形态：不带参数（=dry-run）、--dry-run
         # （显式只看计划，用户 B 规范原措辞）、--apply（落盘）。
         extra = args[1:]
         if extra not in ([], ["--dry-run"], ["--apply"]):
