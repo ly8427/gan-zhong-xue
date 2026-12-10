@@ -19,7 +19,7 @@ allowed-tools:
   - Agent
 ---
 
-# 干中学 (Learning by Doing) · v1.0.8（真机实证版）
+# 干中学 (Learning by Doing) · v1.2.2（真机实证版）
 
 > 把"一次真实的、你在场的深渊穿越"复现出来的 skill。
 > 引擎在 2026-07-03~06 五个晚上里被真人逐轮压测 + 四轮独立审查打磨；
