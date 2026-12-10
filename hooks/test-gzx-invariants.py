@@ -1356,11 +1356,13 @@ def test_repair_b_contract():
         md0 = open(os.path.join(d, "map.md"), "rb").read()
         jl0 = open(os.path.join(d, "map.jsonl"), "rb").read()
         r, j = cli_json(["repair", "--apply"], d)
-        check("B1-apply rc==0 ∧ applied==[格甲]（格乙缺字段列冲突，D-6）",
-              r.returncode == 0 and [a["键"] for a in j.get("applied", [])] == ["格甲"],
-              "rc=%s applied=%s" % (r.returncode, j.get("applied")))
         md1 = open(os.path.join(d, "map.md"), "rb").read()
         jl1 = open(os.path.join(d, "map.jsonl"), "rb").read()
+        check("B1-apply rc==0 ∧ applied==[格乙(部分迁移,U2),格甲] ∧ 格乙行带待人工标记",
+              r.returncode == 0
+              and [a["键"] for a in j.get("applied", [])] == ["格乙", "格甲"]
+              and "待人工".encode("utf-8") in jl1,
+              "rc=%s applied=%s" % (r.returncode, j.get("applied")))
         check("B8 零丢失：repair 前 md 每行都在修复后 md∪jsonl∪冲突合并体中",
               all(ln in (md1 + jl1) for ln in md0.splitlines() if ln.strip()),
               None)
@@ -1591,6 +1593,167 @@ def test_repair_b_contract():
         _rmtree(d)
 
 
+def test_repair_b2_contract():
+    """用户第二轮 PR 评审（评论 7574375453）＋Bugbot #13/#14 六条的修复钉：
+    U1 改名定夺入口（--confirm-rename，只追加收敛）/ U2 缺验证题也迁移（待人工
+    标记）/ Bugbot High-2 行数≠格数不迁移 / Med-3 收割后格优先跳空值 /
+    Med-5 尾无换行拒写 / High-1+Med(lossless hint) 不可重建分支 / C-Med 待复验
+    清单按 (概念,分层)。"""
+    CLI = os.path.join(SKILL_DIR, "gzx_cli.py")
+
+    def cli_json(args, gzx_dir, cwd=None):
+        r = subprocess.run([sys.executable, CLI] + args,
+                           env=dict(os.environ, GZX_DIR=gzx_dir), cwd=cwd or gzx_dir,
+                           capture_output=True, timeout=30)
+        try:
+            j = json.loads(r.stdout.decode("utf-8"))
+        except ValueError:
+            j = {}
+        return r, j
+
+    def wrow(concept, tier, q=None):
+        r = {"概念": concept, "分层": tier, "来源": "🟢自", "首次": "2026-10-01",
+             "状态": "待复验"}
+        if q:
+            r["验证题"] = q
+        return r
+
+    def wrowf(concept, tier):
+        return {"概念": concept, "分层": tier, "来源": "🟢自", "先猜": "猜",
+                "证据": "证", "顶点原理": "理", "验证题": "题", "用户更懂": "无",
+                "首次": "2026-10-01", "状态": "待复验"}
+
+    def fsec(concept, tier, date, tag, q=None):
+        return ("## %s · %s · %s\n- 证据：%s证\n- 先猜：%s猜\n- 顶点原理：%s理\n"
+                "- 底部验证题：%s\n- 用户更懂：%s懂\n- 状态：待复验\n"
+                % (concept, tier, date, tag, tag, tag, q or (tag + "题"), tag))
+
+    # U1：WSL 形状三改名，--confirm-rename 逐对定夺 ⇒ 归 0/0、候选清空、
+    # 行内带「更名自」标记、旧行仍在
+    d = tempfile.mkdtemp(prefix="gzx-u1-")
+    try:
+        rows = [wrow("新A", "🟡", q="题A"), wrow("新B", "🟡", q="题B"),
+                wrow("新C", "🟠", q="题C"), wrow("旧D", "🟡", q="题D"),
+                wrow("旧E", "🟠", q="题E")]
+        md = (fsec("旧A", "🟡", "2026-09-01", "A", q="题A")
+              + fsec("旧B", "🟡", "2026-09-02", "B", q="题B")
+              + fsec("旧C", "🟠", "2026-09-03", "C", q="题C")
+              + fsec("旧D", "🟡", "2026-09-04", "D", q="题D")
+              + fsec("旧E", "🟠", "2026-09-05", "E", q="题E"))
+        run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+        run_core(d, "map", md)
+        jl0 = open(os.path.join(d, "map.jsonl"), "rb").read()
+        md0 = open(os.path.join(d, "map.md"), "rb").read()
+        r, j = cli_json(["repair", "--confirm-rename", "旧A=新A", "--confirm-rename",
+                         "旧B=新B", "--confirm-rename", "旧C=新C", "--apply"], d)
+        applied_keys = sorted(a["键"] for a in j.get("applied", []))
+        check("U1 定夺后 rc==0 ∧ diverged==false ∧ 候选清空 ∧ 三对定夺＋两迁移齐落",
+              r.returncode == 0 and (j.get("final") or {}).get("diverged") is False
+              and j["final"]["rename_candidates"] == []
+              and applied_keys == ["旧A", "旧B", "旧C", "旧D", "旧E"],
+              "rc=%s applied=%s final=%s" % (r.returncode, j.get("applied"),
+                                             j.get("final", {}).get("rename_candidates")))
+        jl1 = open(os.path.join(d, "map.jsonl"), "rb").read()
+        check("U1 旧行仍在 ∧ 新行带更名自标记",
+              jl0 in jl1 and jl1.count("更名自".encode("utf-8")) == 3, None)
+        r, j = cli_json(["check-divergence"], d)
+        check("U1 定夺后两命令归 0 ∧ diverged=false",
+              r.returncode == 0 and j.get("diverged") is False
+              and "reason" not in j, "rc=%s reason=%s" % (r.returncode, j.get("reason")))
+        r, j = cli_json(["repair", "--confirm-rename", "旧A=新A", "--apply"], d)
+        check("U1 重复定夺：列「已定夺过」冲突 ∧ 不重复追加",
+              "已定夺过" in json.dumps(j.get("conflicts"), ensure_ascii=False)
+              and j.get("appended") == 0, "rc=%s" % r.returncode)
+    finally:
+        _rmtree(d)
+
+    # U2：缺验证题的旧格（md 叙述齐全）⇒ 迁移进 jsonl＋待人工标记，不合成验证题
+    d = tempfile.mkdtemp(prefix="gzx-u2-")
+    try:
+        run_core(d, "jsonl", json.dumps(wrow("缺题格", "🟡"), ensure_ascii=False) + "\n")
+        # md 无底部验证题行 ⇒ 收割后仍缺验证题 ⇒ 走「待人工」标记路径
+        run_core(d, "map", "## 缺题格 · 🟡 · 2026-09-01\n- 证据:丁证\n- 先猜:丁猜\n"
+                           "- 顶点原理:丁理\n- 用户更懂:丁懂\n- 状态:待复验\n")
+        r, j = cli_json(["repair", "--apply"], d)
+        jl1 = open(os.path.join(d, "map.jsonl"), "rb").read()
+        migrated = json.loads(jl1.decode("utf-8").splitlines()[-1])
+        check("U2 缺验证题也迁移：叙述进 jsonl ∧ 行带待人工=验证题 ∧ 不合成验证题字段",
+              r.returncode == 0 and migrated.get("证据") == "丁证"
+              and migrated.get("待人工") == "验证题"
+              and "验证题" not in migrated,
+              "rc=%s row=%s" % (r.returncode, migrated))
+        r, j = cli_json(["check-divergence"], d)
+        check("U2 修后不再有 legacy_cells>0 且叙述只在 md（验收＝legacy_cells==0）",
+              r.returncode == 0 and j["cell_check"]["legacy_cells"] == 0
+              and j.get("diverged") is False,
+              "rc=%s lc=%s" % (r.returncode, j["cell_check"]["legacy_cells"]))
+    finally:
+        _rmtree(d)
+
+    # Bugbot High-2：行数≠格数的 legacy 键 ⇒ 列冲突不迁移（不错位配对）
+    d = tempfile.mkdtemp(prefix="gzx-h2-")
+    try:
+        rows = [wrow("错位键", "🟡", q="题1"), wrow("错位键", "🟡", q="题2")]
+        run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+        run_core(d, "map", fsec("错位键", "🟡", "2026-09-01", "X"))
+        r, j = cli_json(["repair", "--apply"], d)
+        cf = json.dumps(j.get("conflicts"), ensure_ascii=False)
+        check("H2 行数≠格数：不迁移 ∧ 列冲突提示待人工对齐",
+              "错位键" not in json.dumps(j.get("applied") or [], ensure_ascii=False)
+              and "待人工对齐" in cf, cf[:200])
+    finally:
+        _rmtree(d)
+
+    # Bugbot Med-3：同键两行两格（等数可迁移），前格 证据:A旧、后格 证据:A新
+    # ⇒ 收割后格优先：迁移行 证据=A新、顶点原理=理2（不取前格旧值）
+    d = tempfile.mkdtemp(prefix="gzx-m3-")
+    try:
+        rows = [wrow("双格键", "🟡", q="题1"), wrow("双格键", "🟡", q="题2")]
+        run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+        run_core(d, "map", "## 双格键 · 🟡 · 2026-09-01\n- 证据:A旧\n- 顶点原理:理1\n"
+                           "- 底部验证题:题1\n- 状态:待复验\n"
+                           "## 双格键 · 🟡 · 2026-09-02\n- 证据:A新\n- 顶点原理:理2\n"
+                           "- 底部验证题:题2\n- 状态:待复验\n")
+        r, j = cli_json(["repair", "--apply"], d)
+        jl1 = open(os.path.join(d, "map.jsonl"), "rb").read()
+        check("M3 收割后格优先：迁移行 证据=A新 ∧ 顶点原理=理2（不取前格旧值）",
+              r.returncode == 0 and "A新".encode("utf-8") in jl1
+              and "理2".encode("utf-8") in jl1
+              and "A旧".encode("utf-8") not in jl1, "rc=%s" % r.returncode)
+    finally:
+        _rmtree(d)
+
+    # Bugbot Med-5：map.md 末尾无换行 ⇒ --apply 拒绝写入（不粘行、不写盘）
+    d = tempfile.mkdtemp(prefix="gzx-m5-")
+    try:
+        run_core(d, "jsonl", json.dumps(wrowf("无尾", "🟡"), ensure_ascii=False) + "\n")
+        run_core(d, "map", "## 无尾 · 🟡 · 2026-09-01\n- 证据:证\n- 状态:待复验")
+        before = open(os.path.join(d, "map.md"), "rb").read()
+        r, j = cli_json(["repair", "--apply"], d)
+        after = open(os.path.join(d, "map.md"), "rb").read()
+        check("M5 尾无换行：--apply rc==26 拒写 ∧ 文件零改动",
+              r.returncode == 26 and before == after
+              and "末尾无换行" in j.get("diagnosis", ""), "rc=%s" % r.returncode)
+    finally:
+        _rmtree(d)
+
+    # Bugbot High-1/Med：字段不符＋计数差 ⇒ count-mismatch hint 必须是「不可重建」分支
+    d = tempfile.mkdtemp(prefix="gzx-h1-")
+    try:
+        rows = [wrowf("值差键", "🟡"), wrowf("多出行", "🟠")]
+        run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+        run_core(d, "map", "## 值差键 · 🟡 · 2026-09-01\n- 证据:不同证\n- 先猜:猜\n"
+                           "- 顶点原理:理\n- 底部验证题:题\n- 用户更懂:无\n- 状态:待复验\n")
+        r, j = cli_json(["check-divergence"], d)
+        hint = j.get("hint") or ""
+        check("H1 字段值不符＋计数差：count-mismatch ∧ hint 不可重建（不丢 md 差异值）",
+              j.get("reason") == "count-mismatch"
+              and "不可据 map.jsonl 无损重建" in hint
+              and "可据其无损重建" not in hint, "reason=%s hint=%s" % (j.get("reason"), hint))
+    finally:
+        _rmtree(d)
+
+
 def main():
     check("P0 写入器与核心存在", os.path.exists(WRITER_SH) and os.path.exists(CORE_PY))
     test_core_states()
@@ -1601,6 +1764,7 @@ def main():
     test_divergence_truncation()
     test_preflight_exit_field_mismatch()
     test_repair_b_contract()
+    test_repair_b2_contract()
     test_capture_dedup()
     test_capture_multi_commit()
     test_capture_special_cases()

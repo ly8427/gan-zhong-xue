@@ -257,9 +257,28 @@ def _divergence_cell_check(map_rows, md_sections):
     truncated = False        # 明细已到上限（Bugbot 4727029068：旧码在此处提前返回，
                              # 把「已配对数」当成第三个返回值即孤立格数写进报告）
 
+    # 「更名自」标记（repair --confirm-rename 的人工定夺产物）：值为被顶掉的
+    # jsonl 概念名。定夺即收敛的计数模型（board #136 用户 12-10 评审 U1 条款）：
+    # - 被顶掉的键（更名自 指向的 jsonl 键）**整键从检测面隐退**——其行仍在
+    #   文件里（内容已并入定夺新行），报告以 hidden_rows 计数披露，不参与
+    #   配对/计数/候选/legacy；
+    # - 定夺键（marker 所在的 md 键）的格序列里，**最后一格＝当前视图**（与
+    #   定夺行配对），更早的格＝「已被定夺吸收的旧格」，从 md 计数与 orphan
+    #   中排除（absorbed_old_cells 计数披露）。
+    superseded_keys = set()
+    marker_keys = set()
+    for row in map_rows:
+        if row.get("更名自"):
+            superseded_keys.add((row["更名自"], row.get("分层")))
+            marker_keys.add((row.get("概念"), row.get("分层")))
+    visible_rows = [r for r in map_rows
+                    if (r.get("概念"), r.get("分层")) not in superseded_keys]
+    hidden_rows = len(map_rows) - len(visible_rows)
+    legacy_row_total = sum(1 for row in visible_rows if _is_legacy_row(row))
+
     rows_by = {}
     key_order = []
-    for row in map_rows:
+    for row in visible_rows:
         k = (row.get("概念"), row.get("分层"))
         if not k[0] or not k[1]:
             continue
@@ -281,6 +300,8 @@ def _divergence_cell_check(map_rows, md_sections):
     # 候选单独返回，不进 mismatches、不受 10 条封顶（v2.2 补丁 1）。
     left_rows = []
     for k in key_order:
+        if k in superseded_keys:
+            continue                    # 已定夺：剩余行不进改名候选池
         rs = rows_by.get(k, [])
         ss = secs_by.get(k, [])
         for r in rs[len(ss):]:
@@ -338,11 +359,12 @@ def _divergence_cell_check(map_rows, md_sections):
             legacy_latest[k] = latest
         surplus = len(rs) - len(ss)
         # 「md 缺格」条目：改名候选**完全解释**的键（该键剩余行全部被候选认领）
-        # 不写「md 缺格」——改名单独报（用户 B 规范③「不要写 md 缺格」）；部分
-        # 解释（如 ⑭a 两行一候选）仍保留条目，残余/26 由真实计数差兜底。
+        # 与「更名自」定夺过的键，都不写「md 缺格」——改名单独报（用户 B 规范③
+        # 「不要写 md 缺格」）；部分解释（如 ⑭a 两行一候选）仍保留条目，残余/26
+        # 由真实计数差兜底。
         rename_fully_explains = (surplus > 0
                                  and cand_rows_by_key.get(k, 0) == surplus)
-        if surplus > 0 and not rename_fully_explains:
+        if surplus > 0 and not rename_fully_explains and k not in superseded_keys:
             if len(mismatches) >= 10:
                 truncated = True
             else:
@@ -379,7 +401,11 @@ def _divergence_cell_check(map_rows, md_sections):
                     else:
                         mismatches.append({"格": k[0], "分层": k[1], "字段": label,
                                            "jsonl": expected, "md": actual})
-    orphan_md_before = max(0, len(md_sections) - paired)
+    absorbed_old_cells = 0
+    for mk in marker_keys:
+        if mk in secs_by:
+            absorbed_old_cells += max(0, len(secs_by[mk]) - 1)
+    orphan_md_before = max(0, len(md_sections) - absorbed_old_cells - paired)
     orphan_md = max(0, orphan_md_before - len(rename_candidates))
     legacy_cells = 0
     for k in legacy_keys:
@@ -388,6 +414,9 @@ def _divergence_cell_check(map_rows, md_sections):
         legacy_tiers[k[1]] = legacy_tiers.get(k[1], 0) + n
     return {
         "checked": checked,
+        "hidden_rows": hidden_rows,
+        "absorbed_old_cells": absorbed_old_cells,
+        "legacy_row_total": legacy_row_total,
         "mismatches": mismatches,
         "truncated": truncated,
         "orphan_md_before": orphan_md_before,
@@ -445,9 +474,12 @@ def _divergence_report(gzx_dir):
             "orphan_md_cells": cc["orphan_md"],
             "orphan_md_before_candidates": cc["orphan_md_before"],
             "legacy_cells": cc["legacy_cells"],
+            "legacy_row_total": cc["legacy_row_total"],
             "legacy_tiers": cc["legacy_tiers"],
             "legacy_keys": [list(k) for k in cc["legacy_keys"]],
             "rename_candidates": cc["rename_candidates"],
+            "hidden_rows": cc["hidden_rows"],
+            "absorbed_old_cells": cc["absorbed_old_cells"],
         },
     }
     # reason 计算移出 diverged 门（#3409-①）：diverged==False 也要能产 reason。
@@ -471,10 +503,15 @@ def _divergence_report(gzx_dir):
             reason = "field-mismatch"
             hint = ("格数一致但字段比对不符（cell_check.mismatches）；不得就地改写 map.md——"
                     "旧格式格用 repair 迁移，其余经 save-cell 以新行追加对齐")
-        elif cc["legacy_cells"] or cc["rename_candidates"] or cc["orphan_md"] > 0:
+        elif (cc["legacy_cells"] or cc["rename_candidates"] or cc["orphan_md"] > 0
+              or cc["legacy_row_total"] or cc["mismatches"]):
+            # Bugbot 4860730372/4860988093（高/中）：「可无损重建」必须以「全部行
+            # 均为全字段行且两侧无任何不符」为前提——legacy_cells 只数参与配对的
+            # 格，未配对的 legacy 行（如 jsonl-only 半写）与字段值不符都会让重建
+            # 丢内容，一律走不可重建分支。
             reason = "count-mismatch"
-            hint = ("map.md(%d 格) 与 map.jsonl(%d 行) 不一致；存在旧格式格/未配对格/疑似改名，"
-                    "不可据 map.jsonl 无损重建——用 repair 查看迁移计划或人工处理"
+            hint = ("map.md(%d 格) 与 map.jsonl(%d 行) 不一致；存在旧格式格/未配对格/疑似改名"
+                    "或字段不符，不可据 map.jsonl 无损重建——用 repair 查看迁移计划或人工处理"
                     % (md_count, jsonl_total))
         else:
             reason = "count-mismatch"
@@ -752,38 +789,47 @@ def cmd_pending_clear(gzx_dir):
 
 def _harvest_section_narrative(sec):
     """md 侧扫描器（v3 §4）：格内标签行 → 别名表归一 → 叙述字段收割。
+    收割顺序＝**倒序（格内后面的行优先）＋跳过空值**（Bugbot 4860730400：
+    同一键多格时以更靠后的格为准，先前的空值不得挡住后面的真值）。
     未映射行（别名表外标签、无标签叙述）与备注/关联靶类带值行分开收集，
     供冲突报告（D-5：无法确定归属的不动、不猜）。只读，不改文件。
     返回 (叙述字段dict, 未映射行list, 非收割带值行list)。"""
     got = {}
     unmapped = []
     carried = []
-    for ln in sec:
+    for ln in reversed(sec):
         if not ln.startswith("- "):
             continue
         parts = _split_md_label(ln)
         if parts is None:
-            unmapped.append(ln)
+            unmapped.insert(0, ln)
             continue
         canon, val = parts
         if canon in _MD_NARRATIVE_FIELDS:
-            got.setdefault(canon, val)
+            if val and canon not in got:
+                got[canon] = val
         elif canon in ("备注", "关联靶"):
-            carried.append(ln)
+            carried.insert(0, ln)
         # 状态/来源/关联节点 由最新行自带，不收割、不记冲突
     return got, unmapped, carried
 
 
 def _render_full_row(row):
-    """按 save-cell 同一渲染面把全字段行渲染成 md 格。缺字段的键在 repair 里
-    走冲突（D-6），不经此函数——本函数不做任何 ABSTAIN 合成（v3 §5⑤）。"""
+    """按 save-cell 同一渲染面把行渲染成 md 格。验证题缺失时不合成任何占位
+    文本（用户 12-10 评审：缺验证题也迁移、行内带「待人工」标记），省略该行；
+    其余缺字段键走冲突（D-6），不经此函数——本函数不做 ABSTAIN 合成。"""
     first = _single_line(row.get("首次")) or _today()
     md_lines = [
         "## %s · %s · %s" % (row["概念"], row["分层"], first),
         "- 证据：%s" % row.get("证据", ""),
         "- 先猜：%s" % row.get("先猜", ""),
         "- 顶点原理：%s" % row.get("顶点原理", ""),
-        "- 底部验证题：%s" % row.get("验证题", ""),
+    ]
+    if row.get("验证题"):
+        md_lines.append("- 底部验证题：%s" % row["验证题"])
+    # 「待人工」标记只写 jsonl 行、不渲染进 md——别名表外的行会在后续收割里
+    # 被当未映射行反复报（用户 12-10 评审：标记供人查 jsonl，md 保持渲染面干净）
+    md_lines += [
         "- 用户更懂：%s" % row.get("用户更懂", "无"),
         "- 状态：%s" % row.get("状态", ""),
         "",
@@ -794,11 +840,17 @@ def _render_full_row(row):
 
 
 def _plan_repair_items(gzx_dir, rep):
-    """v3 §5③ 计划：每个待迁移键＝该键**最新行**（legacy、非改名候选、有参与
-    配对格）＋md 侧扫描器收获叙述 → 合成全字段行 → save-cell 同型成对追加。
-    收割后仍缺 证据/先猜/顶点原理/验证题 的键不迁移、列冲突（D-6 默认保留旧
-    格式；人工确认后经 save-cell 以 ABSTAIN 常量显式填再迁移）。用户更懂缺省
-    「无」（save-cell 同款默认，非弃权声明）。返回 (items, conflicts)。"""
+    """v3 §5③ 计划＋用户 12-10 评审修订：每个待迁移键＝该键**最新行**（legacy、
+    非改名候选、**行数==格数**）＋md 侧扫描器收获叙述 → 合成行 → save-cell 同型
+    成对追加。
+    - Bugbot 4860730383（高）：行数≠格数的键**不迁移**——按位配对会错位（新格配
+      到旧行），键退出 legacy 后错位被钉死；列冲突待人工对齐数量；
+    - 用户 12-10 评审 U2：**缺验证题也迁移**——收割到 证据/先猜/顶点原理 就成对
+      追加进 jsonl（不合成验证题、不合成 ABSTAIN），行内写「待人工」标记；验收
+      ＝修完后不再有「legacy_cells>0 且叙述只在 md」；
+    - Bugbot 4860730400（中）：收割后格优先、空值跳过（_harvest 内实现）；
+    - 行内已含全部可收割叙述的键不重复追加，列冲突说明现状。
+    返回 (items, conflicts)。"""
     md_path = os.path.join(gzx_dir, "map.md")
     jsonl_path = os.path.join(gzx_dir, "map.jsonl")
     map_rows, _, _ = _parse_jsonl(jsonl_path)
@@ -839,29 +891,45 @@ def _plan_repair_items(gzx_dir, rep):
             continue            # v3 §5⑥：未裁决改名键不动
         rs = rows_by.get(k, [])
         ss = secs_by.get(k, [])
-        n = min(len(rs), len(ss))
-        if n <= 0:
-            continue            # 无参与配对格：归残余/候选面，不在迁移计划内
+        if len(rs) != len(ss) or not ss:
+            # Bugbot 4860730383（高）：行数≠格数的键按位配对会错位（迁移后新格
+            # 配到旧行、或新行配不到格），键退出 legacy 后错位被钉死 ⇒ 不迁移，
+            # 列冲突待人工对齐数量。
+            conflicts.append({"键": k[0], "分层": k[1],
+                              "问题": "行数(%d)≠格数(%d)——迁移会错位配对，待人工对齐数量后重跑"
+                                      % (len(rs), len(ss)),
+                              "未映射行": [], "带值未收割行": [],
+                              "处置": "人工核对两侧内容，经 save-cell 补齐缺失一侧后再跑 repair"})
+            continue
         latest = dict(rs[-1])
         harvest = {}
         unmapped = []
         carried = []
-        for sec in ss[:n]:
+        for sec in reversed(ss):
             h, u, e = _harvest_section_narrative(sec)
-            for f, v in h.items():
-                harvest.setdefault(f, v)
             unmapped.extend(u)
             carried.extend(e)
-        missing = [f for f in ("证据", "先猜", "顶点原理", "验证题")
-                   if not harvest.get(f) and not latest.get(f)]
-        if missing:
-            conflicts.append({"键": k[0], "分层": k[1], "缺字段": missing,
+            for f, v in h.items():
+                if v and not latest.get(f) and f not in harvest:
+                    harvest[f] = v          # 后格优先、跳过空值（Bugbot 4860730400）
+        fillable = {f: v for f, v in harvest.items() if not latest.get(f)}
+        still_missing = [f for f in ("证据", "先猜", "顶点原理")
+                         if not latest.get(f) and f not in fillable]
+        verify_missing = not latest.get("验证题") and "验证题" not in harvest
+        if not fillable:
+            # 行内与 md 都补不出新叙述：重复追加无意义，列冲突说明现状（不重复写）
+            conflicts.append({"键": k[0], "分层": k[1],
+                              "缺字段": still_missing + (["验证题"] if verify_missing else []),
                               "未映射行": unmapped, "带值未收割行": carried,
-                              "处置": "默认保留旧格式；人工确认后经 save-cell 以 ABSTAIN 显式填再迁移"})
+                              "处置": "行内已含可收割叙述、仍缺上述字段：人工确认后经 save-cell "
+                                      "以 ABSTAIN 常量显式填再迁移（repair 不重复追加）"})
             continue
-        for f in _MD_NARRATIVE_FIELDS:
-            if not latest.get(f):
-                latest[f] = harvest.get(f, "无" if f == "用户更懂" else "")
+        for f, v in fillable.items():
+            latest[f] = v
+        if not latest.get("用户更懂"):
+            latest["用户更懂"] = "无"
+        if verify_missing:
+            latest["待人工"] = "验证题"      # 不合成验证题（用户 12-10 评审 U2）
         md_block, jsonl_line = _render_full_row(latest)
         items.append({"键": k[0], "分层": k[1],
                       "jsonl_bytes": len(jsonl_line.encode("utf-8")),
@@ -912,41 +980,155 @@ def _backup_both(gzx_dir):
     return made, None
 
 
-def cmd_repair(gzx_dir, apply=False):
-    """issue #10 B 阶段 repair（board #136 v3 §5 定稿）。dry-run 只打印计划
-    （行数/字节数/键/冲突清单），不建备份不写盘；--apply 先备份→每键成对追加
-    （save-cell 同型 lock_append_map_pair：jsonl +1 行、md +1 格，旧格原样保留）
-    →收尾无条件复算发散。不重写任何已有内容；不合成 ABSTAIN；不清除疑似改名；
-    rc 由 (残余, diverged) 公式定：0 成功/零改动、21 用法/IO/备份失败（原语 23
-    映射 21）、24 发散待人工定夺（改名未裁决/legacy-md-only 预期真值）、26 有
-    冲突或异常态。计划为空 ∧ 残余≠0 ⇒ 异常态（半写嫌疑）exit 26 拒绝盲修；
-    人工恢复＝本轮 backups/ 两份副本盖回 → check-divergence 回 0 → 再跑 repair。"""
+def _adjudicate_items(gzx_dir, confirm_renames, plan_keys):
+    """--confirm-rename 人工定夺（用户 12-10 评审 U1）：以 md 旧名为准追加
+    全字段行＋新格，行内写「更名自：jsonl概念」标记；检查器据标记让被顶掉的
+    键收敛（不再写缺格、不再出候选）。只追加，不改旧行、不自动改名。
+    confirm_renames＝[(md旧名, jsonl新名)]。返回 (items, conflicts)。"""
+    md_path = os.path.join(gzx_dir, "map.md")
+    map_rows, _, _ = _parse_jsonl(os.path.join(gzx_dir, "map.jsonl"))
+    sections = []
+    curr = None
+    for ln in _read_lines(md_path):
+        if ln.startswith("## "):
+            if curr is not None:
+                sections.append(curr)
+            curr = [ln]
+        elif curr is not None:
+            curr.append(ln)
+    if curr is not None:
+        sections.append(curr)
+
+    items = []
+    conflicts = []
+    for md_name, jsonl_name in confirm_renames:
+        if md_name == jsonl_name:
+            conflicts.append({"键": md_name, "问题": "定夺两侧同名，无需定夺"})
+            continue
+        if any(row.get("概念") == md_name and row.get("更名自") == jsonl_name
+               for row in map_rows):
+            conflicts.append({"键": md_name,
+                              "问题": "该对已定夺过（行内已有更名自=%s）——无需重复" % jsonl_name})
+            continue
+        if md_name in plan_keys:
+            conflicts.append({"键": md_name, "问题": "该键已在迁移计划中，无需定夺"})
+            continue
+        sec = None
+        for s in reversed(sections):
+            parts = _parse_md_heading_parts(s[0]) if s else None
+            if parts and parts[0] == md_name and len(parts) >= 2:
+                sec = s
+                break
+        jrow = None
+        for row in reversed(map_rows):
+            if row.get("概念") == jsonl_name:
+                jrow = row
+                break
+        if sec is None:
+            conflicts.append({"键": md_name, "问题": "map.md 无该标题格，无法定夺"})
+            continue
+        if jrow is None:
+            conflicts.append({"键": md_name, "问题": "map.jsonl 无该键行，无法定夺"})
+            continue
+        parts = _parse_md_heading_parts(sec[0])
+        tier = parts[1]
+        if jrow.get("分层") != tier:
+            conflicts.append({"键": md_name,
+                              "问题": "分层不一致（md=%s jsonl=%s），人工核对后处理"
+                                      % (tier, jrow.get("分层"))})
+            continue
+        latest = dict(jrow)
+        latest["概念"] = md_name
+        latest["分层"] = tier
+        harvest, unmapped, carried = _harvest_section_narrative(sec)
+        for f, v in harvest.items():
+            if not latest.get(f):
+                latest[f] = v
+        if not latest.get("用户更懂"):
+            latest["用户更懂"] = "无"
+        verify_missing = not latest.get("验证题")
+        if verify_missing:
+            latest["待人工"] = "验证题"      # 不合成验证题（用户 12-10 评审 U2）
+        latest["更名自"] = jsonl_name
+        md_block, jsonl_line = _render_full_row(latest)
+        items.append({"键": md_name, "分层": tier,
+                      "定夺": "jsonl「%s」⇒ md「%s」" % (jsonl_name, md_name),
+                      "jsonl_bytes": len(jsonl_line.encode("utf-8")),
+                      "md_bytes": len(md_block.encode("utf-8")),
+                      "row": latest, "md_block": md_block, "jsonl_line": jsonl_line,
+                      "待人工": verify_missing})
+    return items, conflicts
+
+
+def cmd_repair(gzx_dir, apply=False, confirm_renames=None):
+    """issue #10 B 阶段 repair（board #136 v3 §5 定稿＋用户 12-10 评审修订）。
+    dry-run 只打印计划（行数/字节数/键/定夺/冲突清单），不建备份不写盘；
+    --apply 先备份→迁移键与定夺键各自成对追加（save-cell 同型
+    lock_append_map_pair：jsonl +1 行、md +1 格，旧格原样保留）→收尾无条件复算
+    发散。不重写任何已有内容；不合成 ABSTAIN、不合成验证题（缺验证题迁移时行内
+    带「待人工」标记）；--confirm-rename 旧名=新名 提供人工定夺入口（以 md 旧名
+    为准追加，行内写「更名自」标记，被顶掉的键由检查器收敛）；不清除未定夺的
+    疑似改名；map.md 末尾无换行时拒绝写入（追加会粘行）。rc 由 (残余, diverged)
+    公式定：0 成功/零改动、21 用法/IO/备份失败（原语 23 映射 21）、24 发散待
+    人工定夺（改名未裁决/legacy-md-only 预期真值）、26 有冲突或异常态。计划与
+    定夺皆空 ∧ 残余≠0 ⇒ 异常态（半写嫌疑）exit 26 拒绝盲修；人工恢复＝本轮
+    backups/ 两份副本盖回 → check-divergence 回 0 → 再跑 repair。"""
     rep = _divergence_report(gzx_dir)
     residual = bool(rep.get("residual"))
     diverged = bool(rep.get("diverged"))
     items, conflicts = _plan_repair_items(gzx_dir, rep)
+    adj_items, adj_conflicts = _adjudicate_items(
+        gzx_dir, confirm_renames or [], set(it["键"] for it in items))
+    conflicts = adj_conflicts + conflicts
+    all_items = adj_items + items
 
     def _rc_from(rep_now):
         return 26 if rep_now.get("residual") else (24 if rep_now.get("diverged") else 0)
+
+    md_fp = os.path.join(gzx_dir, "map.md")
+    md_no_trailing_nl = False
+    if os.path.exists(md_fp):
+        with open(md_fp, "rb") as f:
+            md_raw = f.read()
+        md_no_trailing_nl = bool(md_raw) and not md_raw.endswith(b"\n")
 
     if not apply:
         out = {
             "mode": "dry-run",
             "residual": residual,
             "diverged": diverged,
-            "would_apply": bool(items),
+            "would_apply": bool(all_items),
             "plan": [{k: it[k] for k in ("键", "分层", "jsonl_bytes", "md_bytes")}
                      for it in items],
+            "adjudications": [{k: it[k] for k in ("键", "分层", "定夺",
+                                                  "jsonl_bytes", "md_bytes")}
+                              for it in adj_items],
             "conflicts": conflicts,
             "rename_candidates": rep["cell_check"]["rename_candidates"],
             "legacy_cells": rep["cell_check"]["legacy_cells"],
             "rc_if_applied_formula": _rc_from(rep),
             "hint": "dry-run 只读：未建备份、未写盘；--apply 才落盘（先备份）",
         }
+        if md_no_trailing_nl:
+            out["warning"] = ("map.md 末尾无换行：--apply 会拒绝写入（追加会把新格"
+                              "粘在末行上），先人工恢复")
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return 26 if residual else (24 if diverged else 0)
 
-    if not items:
+    if md_no_trailing_nl:
+        out = {
+            "mode": "apply",
+            "ok": False,
+            "abnormal": True,
+            "diagnosis": ("map.md 末尾无换行——直接追加会把新格标题粘在末行上"
+                          "（半写嫌疑或非标准结尾）；拒绝写入"),
+            "recovery": ("人工恢复＝用数据目录 backups/ 里最近副本盖回 map.md，或人工"
+                         "确认末行完整后补一个换行符，再跑 repair"),
+        }
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 26
+
+    if not all_items:
         if residual:
             out = {
                 "mode": "apply",
@@ -955,6 +1137,7 @@ def cmd_repair(gzx_dir, apply=False):
                 "reason": rep.get("reason"),
                 "hint": rep.get("hint"),
                 "plan": [],
+                "conflicts": conflicts,
                 "residual": residual,
                 "final": {"diverged": diverged, "residual": residual,
                           "reason": rep.get("reason"), "hint": rep.get("hint"),
@@ -980,7 +1163,7 @@ def cmd_repair(gzx_dir, apply=False):
                       "reason": rep.get("reason"), "hint": rep.get("hint"),
                       "legacy_cells": rep["cell_check"]["legacy_cells"],
                       "rename_candidates": rep["cell_check"]["rename_candidates"]},
-            "message": "计划为空：零写入、零备份（rc 仍按公式）",
+            "message": "计划与定夺皆空：零写入、零备份（rc 仍按公式）",
         }
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return _rc_from(rep)
@@ -990,7 +1173,7 @@ def cmd_repair(gzx_dir, apply=False):
         sys.stderr.write("gzx-cli: %s\n" % err)
         return 21
     applied = []
-    for it in items:
+    for it in all_items:
         rc, msg = lock_append_map_pair(gzx_dir, it["md_block"], it["jsonl_line"])
         if rc != 0:
             sys.stderr.write("gzx-cli: repair append failed for %s|%s (rc=%d): %s\n"
@@ -1006,7 +1189,8 @@ def cmd_repair(gzx_dir, apply=False):
             }
             print(json.dumps(out, ensure_ascii=False, indent=2))
             return 21
-        applied.append({"键": it["键"], "分层": it["分层"]})
+        applied.append({"键": it["键"], "分层": it["分层"],
+                        "定夺": it.get("定夺")})
 
     rep2 = _divergence_report(gzx_dir)     # 无条件复算（不看计划是否为空）
     out = {
@@ -1079,15 +1263,35 @@ def main(argv=None):
     if sub == "check-divergence":
         return cmd_check_divergence(gzx_dir)
     if sub == "repair":
-        # v3 §5：repair 不接受任何路径参数（目标只从 GZX_DIR 派生——官方件
-        # 自校验信任面压到最小）。可接受三种形态：不带参数（=dry-run）、--dry-run
-        # （显式只看计划，用户 B 规范原措辞）、--apply（落盘）。
-        extra = args[1:]
-        if extra not in ([], ["--dry-run"], ["--apply"]):
-            sys.stderr.write(
-                "gzx-cli: repair 只接受可选的 --apply（落盘）或 --dry-run（只看计划）；不接受任何路径参数\n")
+        # v3 §5＋用户 12-10 评审 U1：repair 不接受任何路径参数（目标只从 GZX_DIR
+        # 派生——官方件自校验信任面压到最小）。可选：--apply（落盘）、--dry-run
+        # （显式只看计划）、--confirm-rename 旧名=新名（可重复，人工定夺只追加）。
+        apply_flag = False
+        dry_flag = False
+        renames = []
+        i = 1
+        while i < len(args):
+            a = args[i]
+            if a == "--apply":
+                apply_flag = True
+            elif a == "--dry-run":
+                dry_flag = True
+            elif a == "--confirm-rename":
+                if i + 1 >= len(args) or "=" not in args[i + 1]:
+                    sys.stderr.write("gzx-cli: --confirm-rename 需要「md旧名=jsonl新名」参数\n")
+                    return 21
+                left, _, right = args[i + 1].partition("=")
+                renames.append((left.strip(), right.strip()))
+                i += 1
+            else:
+                sys.stderr.write("gzx-cli: repair 只接受 --apply / --dry-run / "
+                                 "--confirm-rename 旧名=新名；不接受任何路径参数\n")
+                return 21
+            i += 1
+        if dry_flag and apply_flag:
+            sys.stderr.write("gzx-cli: --dry-run 与 --apply 不能同时给\n")
             return 21
-        return cmd_repair(gzx_dir, apply=(extra == ["--apply"]))
+        return cmd_repair(gzx_dir, apply=apply_flag, confirm_renames=renames)
     sys.stderr.write("gzx-cli: unknown subcommand: %s\n" % sub)
     return 21
 
