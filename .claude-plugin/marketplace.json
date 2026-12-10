@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "gan-zhong-xue",
-      "source": "./",
+      "source": "./.claude-plugin",
       "description": "干中学: turn-based guess→reveal→principle loop, cold-read sub-agent, cross-session knowledge map. Cures vibe-coding (delivery up, understanding flat).",
       "version": "1.2.1",
       "author": {
