@@ -1754,6 +1754,143 @@ def test_repair_b2_contract():
         _rmtree(d)
 
 
+def test_empty_start_routing():
+    """issue #10 C 阶段（用户 PR #11 评论 C 规范）：preflight JSON 带空启动路由
+    next_step；验收＝空启动 fixture 的输出必须是「询问用户」，不能是某一格的题。"""
+    CLI = os.path.join(SKILL_DIR, "gzx_cli.py")
+
+    def wrow(concept, tier, q=None):
+        r = {"概念": concept, "分层": tier, "来源": "🟢自", "首次": "2026-10-01",
+             "状态": "待复验"}
+        if q:
+            r["验证题"] = q
+        return r
+
+    def wrowf(concept, tier):
+        return {"概念": concept, "分层": tier, "来源": "🟢自", "先猜": "猜",
+                "证据": "证", "顶点原理": "理", "验证题": "题", "用户更懂": "无",
+                "首次": "2026-10-01", "状态": "待复验"}
+
+    def fsec(concept, tier, date, tag):
+        return ("## %s · %s · %s\n- 证据：%s证\n- 先猜：%s猜\n- 顶点原理：%s理\n"
+                "- 底部验证题：%s题\n- 用户更懂：%s懂\n- 状态：待复验\n"
+                % (concept, tier, date, tag, tag, tag, tag, tag))
+
+    def pf(gzx_dir):
+        # 模型在项目目录里跑 preflight：cwd=夹具目录（git 检测看子进程 cwd）
+        r = subprocess.run([sys.executable, CLI, "preflight"],
+                           env=dict(os.environ, GZX_DIR=gzx_dir), cwd=gzx_dir,
+                           capture_output=True, timeout=30)
+        try:
+            j = json.loads(r.stdout.decode("utf-8"))
+        except ValueError:
+            j = {}
+        return r, j
+
+    # C1 空启动：无 pending、无 candidates、非 git 目录、地图有 2 条待复验格
+    # ⇒ 必须列出清单并「询问用户」，不得自行挑格出题
+    d = tempfile.mkdtemp(prefix="gzx-c1-")
+    try:
+        r_old = wrow("旧复验", "🟡", q="题旧")
+        r_old["上次复验"] = "2026-08-01"
+        r_new = wrow("新复验", "🟠", q="题新")
+        r_new["上次复验"] = "2026-09-15"
+        run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in
+                  [r_old, r_new]) + "\n")
+        run_core(d, "map", fsec("旧复验", "🟡", "2026-08-01", "旧")
+                 + fsec("新复验", "🟠", "2026-09-15", "新"))
+        r, j = pf(d)
+        ns = j.get("next_step") or {}
+        cells = ns.get("reverify_cells") or []
+        check("C1 空启动 next_step=ask-reverify-target ∧ 清单原样列出（旧优先）",
+              ns.get("action") == "ask-reverify-target"
+              and [c["概念"] for c in cells] == ["旧复验", "新复验"],
+              "ns=%s" % ns)
+        check("C1 非 git 目录：git_repo==false ∧ why 注明跳过 git 路由",
+              j.get("git_repo") is False and "不是 git 仓库" in (ns.get("why") or ""), ns.get("why"))
+    finally:
+        _rmtree(d)
+
+    # C2 pending 有内容 ⇒ ask-resume-pending
+    d = tempfile.mkdtemp(prefix="gzx-c2-")
+    try:
+        run_core(d, "jsonl", json.dumps(wrowf("孤", "🟡"), ensure_ascii=False) + "\n")
+        run_core(d, "map", fsec("孤", "🟡", "2026-09-01", "孤"))
+        run_core(d, "pending", "- 未挖点: 示例\n")
+        r, j = pf(d)
+        check("C2 pending 优先：next_step=ask-resume-pending",
+              (j.get("next_step") or {}).get("action") == "ask-resume-pending",
+              j.get("next_step"))
+    finally:
+        _rmtree(d)
+
+    # C3 candidates 有 ⇒ ask-review-candidates（pending 为空时）
+    d = tempfile.mkdtemp(prefix="gzx-c3-")
+    try:
+        run_core(d, "candidates", json.dumps(
+            {"sha": "abc123", "subject": "x"}, ensure_ascii=False) + "\n")
+        run_core(d, "jsonl", json.dumps(wrowf("孤", "🟡"), ensure_ascii=False) + "\n")
+        run_core(d, "map", fsec("孤", "🟡", "2026-09-01", "孤"))
+        r, j = pf(d)
+        check("C3 candidates 次优先：next_step=ask-review-candidates",
+              (j.get("next_step") or {}).get("action") == "ask-review-candidates",
+              j.get("next_step"))
+    finally:
+        _rmtree(d)
+
+    # C4 全空 ⇒ ask-new-target
+    d = tempfile.mkdtemp(prefix="gzx-c4-")
+    try:
+        r, j = pf(d)
+        check("C4 全空：next_step=ask-new-target",
+              (j.get("next_step") or {}).get("action") == "ask-new-target", j.get("next_step"))
+    finally:
+        _rmtree(d)
+
+    # C5 git 目录 ⇒ git_repo==true（why 不带非 git 注记）
+    d = tempfile.mkdtemp(prefix="gzx-c5-")
+    try:
+        run_core(d, "jsonl", json.dumps(wrow("旧复验", "🟡", q="题"), ensure_ascii=False) + "\n")
+        run_core(d, "map", fsec("旧复验", "🟡", "2026-08-01", "旧"))
+        subprocess.run(["git", "init", "-q"], cwd=d, capture_output=True, timeout=30)
+        r, j = pf(d)
+        ns = j.get("next_step") or {}
+        check("C5 git 目录：git_repo==true ∧ why 无非 git 注记 ∧ 仍询问用户",
+              j.get("git_repo") is True and "不是 git 仓库" not in (ns.get("why") or "")
+              and ns.get("action") == "ask-reverify-target",
+              "git_repo=%r ns=%s" % (j.get("git_repo"), ns))
+    finally:
+        _rmtree(d)
+
+    # CM（Bugbot 4861397971）：同概念两分层都列（按 (概念,分层) 取，不按概念合并）
+    d = tempfile.mkdtemp(prefix="gzx-cm-")
+    try:
+        run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in
+                  [wrow("多层", "甲", q="题1"), wrow("多层", "乙", q="题2")]) + "\n")
+        run_core(d, "map", fsec("多层", "甲", "2026-09-01", "甲")
+                 + fsec("多层", "乙", "2026-09-02", "乙"))
+        r, j = pf(d)
+        cells = (j.get("next_step") or {}).get("reverify_cells") or []
+        check("CM 同概念两分层都列", sorted(c["分层"] for c in cells) == ["乙", "甲"], cells)
+    finally:
+        _rmtree(d)
+    # CM2：同键后来新增 ⏸ 行 ⇒ 该键被顶出清单，其它键仍列
+    d = tempfile.mkdtemp(prefix="gzx-cm2-")
+    try:
+        rows = [wrow("先暂停", "🟡", q="题"), wrow("仍复验", "🟠", q="题2")]
+        rows.append({"概念": "先暂停", "分层": "🟡", "来源": "🟢自", "关联靶": "T",
+                     "关联节点": "N", "首次": "2026-09-05", "状态": "⏸外部前置", "备注": ""})
+        run_core(d, "jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+        run_core(d, "map", fsec("先暂停", "🟡", "2026-09-01", "旧")
+                 + fsec("仍复验", "🟠", "2026-09-02", "P"))
+        r, j = pf(d)
+        names = [c["概念"] for c in (j.get("next_step") or {}).get("reverify_cells") or []]
+        check("CM2 同键后来 ⏸ 顶出清单：该键不再列 ∧ 其它键仍列",
+              "先暂停" not in names and "仍复验" in names, names)
+    finally:
+        _rmtree(d)
+
+
 def main():
     check("P0 写入器与核心存在", os.path.exists(WRITER_SH) and os.path.exists(CORE_PY))
     test_core_states()
@@ -1765,6 +1902,7 @@ def main():
     test_preflight_exit_field_mismatch()
     test_repair_b_contract()
     test_repair_b2_contract()
+    test_empty_start_routing()
     test_capture_dedup()
     test_capture_multi_commit()
     test_capture_special_cases()

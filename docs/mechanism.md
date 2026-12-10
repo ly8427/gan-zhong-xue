@@ -19,6 +19,7 @@
     - `preflight` 口径：**不写 map/pending**（它只读取账本与打印 JSON；首次运行会 bootstrap 复制写入器脚本文件到数据目录，这是安装行为，不是对账本的写入）；
     - 缺少依赖或文件不可读返回 21/22。
   - `gzx_cli.py cell`：同概念跨多个分层时返回 `ambiguous: true` 并以退出码 **25** 拒绝静默取格（`cell <概念> <分层>` 按 (概念, 分层) 精确取格），杜绝跨层 last-wins 取错验证题。
+  - **空启动路由 `next_step`（issue #10 C）**：`preflight` JSON 自带下一步提示，按 pending → candidates → 待复验清单 → 新靶 的优先序给出 `ask-*` 动作；待复验清单（`reverify_cells`，按上次复验最旧优先）只供**列给用户询问**，不构成自动出题的授权；当前目录不是 git 仓库时 `git_repo=false`，git 历史路由不可用，清单是唯一落脚点。
 
 ## 2. 兜底 Hook 定位（Claude Code）
 

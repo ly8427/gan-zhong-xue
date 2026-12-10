@@ -78,6 +78,7 @@ python3 '<SKILL_DIR>/gzx_cli.py' preflight
 根据返回的 JSON 依次处理：
 - **`divergence.diverged == true`**：先看 `reason`——`legacy-md-only`：仅读取 `legacy_md` 作历史参考，不迁移旧格；`rename-pending`：把 `cell_check.rename_candidates` 候选列给用户**人工定夺**；用户确认哪一对是改名后，用 `python3 '<SKILL_DIR>/gzx_cli.py' repair --confirm-rename 旧名=新名 --apply` 记录定夺（可重复给多对；只追加「更名自」标记行，不自动改名、不改旧行）；**未经用户确认不得自行定夺**；`field-mismatch` / `count-mismatch`：当场向用户报告（`cell_check.mismatches` / 两侧计数 `md_count` vs `jsonl_count`）及 `hint`，**禁止就地改写 map.md，禁止「以 map.jsonl 为准修正」**——旧格式格用 `python3 '<SKILL_DIR>/gzx_cli.py' repair --dry-run` 查看迁移计划，确认后 `repair --apply`（先自动备份、只追加、不覆盖旧行），其余差异经 `save-cell` 以新行追加对齐后人工核对。
 - **`divergence.diverged == false` 且 `reason == "legacy-present"`**：账本一致但存在旧格式格（`cell_check.legacy_cells`），属信息性报告；需要迁移时同样走 `repair --dry-run` → `--apply`，旧格原文保留为历史。缺验证题的旧格也迁移（叙述进 jsonl，行内带「待人工：验证题」标记，新格不含验证题行——验证题由用户后续补出，工具不编造）。`map.md` 末尾没有换行符时 `repair --apply` 会拒绝写入（追加会把新格标题粘在末行上）——先按提示人工恢复再跑。
+- **`next_step`（空启动路由，issue #10 C）**：preflight 给出的下一步提示，**只指路、最终以用户答复为准**——`ask-resume-pending`：先问用户是否继续 pending 里的未挖点；`ask-review-candidates`：先问是否挑一个提交回看；`ask-reverify-target`：把 `reverify_cells` 清单**原样列给用户，先问复验哪一条或是否新建靶，禁止自己挑一格出题**（`git_repo == false` 时 `why` 会注明当前目录不是 git 仓库，此时跳过 git log/diff 路由，待复验清单是唯一落脚点）；`ask-new-target`：问用户定新靶。
 - **`pending.count > 0`**：先问用户是否继续上次未挖完的点；只有用户**明确说“不要了”**时，才用 `python3 '<SKILL_DIR>/gzx_cli.py' pending-clear` 清空。
 - **`candidates.count > 0`**：口头提醒“最近有 N 个提交待回看”，询问是否挑一个挖（台账只增不删）。
 - **`map.concepts` / `map.paused_by_target`**：若本次目标命中旧的 `待复验` 格，优先复验那格；若需查看某格 `map.md` 细节或复验原题，运行：

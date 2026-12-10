@@ -582,11 +582,59 @@ def cmd_preflight(gzx_dir):
     if div.get("reason") == "legacy-md-only":
         legacy_md = "\n".join(_read_lines(os.path.join(gzx_dir, "map.md")))
 
+    # issue #10 C 阶段（用户 PR #11 评审评论 C 规范）：空启动路由 next_step。
+    # 优先序＝pending → candidates → 待复验清单 → 问新靶；当前目录不是 git
+    # 仓库时 git 历史路由不可用（SKILL 第 0 步同步：跳过 git log/diff），
+    # 待复验清单是唯一的落脚点。reverify 清单按「上次复验」最旧优先排序——
+    # 最久没复验的排最前，供用户挑；**清单只供询问，禁止模型自行挑格出题**。
+    git_repo = os.path.isdir(os.path.join(os.getcwd(), ".git"))
+    # Bugbot 4861397971（中）：待复验清单按 (概念,分层) 取**最后一行**（同键多格
+    # 以最后一格为准；同键后来新增的 ⏸ 行会把旧格顶出清单），不再按概念名合并
+    # ——否则同概念多分层漏列、已暂停的格仍在清单里。
+    reverify_by_key = {}
+    for row in map_rows:
+        k = (row.get("概念"), row.get("分层"))
+        if not k[0] or not k[1]:
+            continue
+        reverify_by_key[k] = row
+    reverify_cells = []
+    for (concept, tier), row in reverify_by_key.items():
+        if _is_paused_row(tier, row):
+            continue
+        if not row.get("验证题"):
+            continue
+        reverify_cells.append({
+            "概念": concept,
+            "分层": tier,
+            "状态": row.get("状态", ""),
+            "上次复验": row.get("上次复验") or row.get("首次", ""),
+            "有验证题": True,
+        })
+    reverify_cells.sort(key=lambda c: (c.get("上次复验") or "", c.get("概念"), c.get("分层")))
+    if pend_lines:
+        next_step = {"action": "ask-resume-pending",
+                     "why": "pending.md 有未挖完的点；第 -1 步要求先问用户是否继续"}
+    elif cand_rows:
+        next_step = {"action": "ask-review-candidates",
+                     "why": "candidates 有待回看提交；先问用户是否挑一个挖"}
+    elif reverify_cells:
+        why = ("无 pending、无 candidates、也没有本次目标；不得自行挑格出题——"
+               "把 reverify_cells 列给用户，先问复验哪一条或是否新建靶")
+        if not git_repo:
+            why += "；当前目录不是 git 仓库，跳过 git log/diff 路由"
+        next_step = {"action": "ask-reverify-target", "why": why,
+                     "reverify_cells": reverify_cells}
+    else:
+        next_step = {"action": "ask-new-target",
+                     "why": "无 pending、无 candidates、地图也没有可复验格——问用户定新靶"}
+
     out = {
         "gzx_dir": gzx_dir,
         "bootstrapped": copied,
         "writer_ready": writer_ok,
         "writer_selftest": {"ok": writer_ok, "diag": writer_diag},
+        "git_repo": git_repo,
+        "next_step": next_step,
         "pending": {"count": len(pend_lines), "lines": pend_lines},
         "candidates": {
             "count": len(cand_rows),
