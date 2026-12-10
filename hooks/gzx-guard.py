@@ -1077,25 +1077,95 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+_TOOL_ALIASES = {
+    # D11-②（用户 PR #12 评审六步-②）：已知宿主的工具名 → 本守卫标准判定名。
+    # 内置默认映射；matcher.json 的 tool_aliases 段可按宿主补充/覆盖。
+    "run_terminal_command": "Bash",      # Grok / 通用终端工具
+    "search_replace": "Edit",            # Grok
+    "bash": "Bash",
+    "write_file": "Write",
+    "edit_file": "Edit",
+    "multi_edit": "MultiEdit",
+}
+_MATCHER_ALIASES = None          # 懒加载缓存（matcher.json tool_aliases 合并结果）
+
+
+def _matcher_tool_aliases():
+    """D11-②：从同目录 matcher.json 读各宿主的 tool_aliases 段（每宿主一表），
+    扁平合并成 {宿主工具名: 标准判定名}。文件缺失/损坏时静默回退内置默认
+    （fail-closed 判定面不受影响——未知工具另有兜底，见 _handle）。"""
+    global _MATCHER_ALIASES
+    if _MATCHER_ALIASES is None:
+        merged = {}
+        try:
+            mp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "matcher.json")
+            with open(mp, "r", encoding="utf-8") as f:
+                mj = json.load(f)
+            for host_map in (mj.get("tool_aliases") or {}).values():
+                if isinstance(host_map, dict):
+                    for k, v in host_map.items():
+                        if isinstance(k, str) and isinstance(v, str):
+                            merged[k.strip()] = v.strip()
+        except Exception:
+            pass
+        _MATCHER_ALIASES = merged
+    return _MATCHER_ALIASES
+
+
+def _event_tool_name(event):
+    """D11-①：事件工具名字段规范化——tool_name / toolName 双读（宿主字段名
+    差异），字符串剥空白；两者皆缺或非字符串 ⇒ 空串（走未知工具 fail-closed）。"""
+    tool = event.get("tool_name") or event.get("toolName") or ""
+    return tool.strip() if isinstance(tool, str) else ""
+
+
+def _payload_strings(obj):
+    """递归产出事件负载（含嵌套 dict/list）里的全部字符串——未知工具的
+    fail-closed 判定面（D11-③）：任何一个字符串引用受保护目录即拒。"""
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            yield from _payload_strings(v)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            yield from _payload_strings(v)
+
+
 def _handle(event):
-    tool = event.get("tool_name", "")
-    ti = event.get("tool_input", {}) or {}
+    tool_raw = _event_tool_name(event)
+    ti = event.get("tool_input") or event.get("toolInput") or {}
+    if not isinstance(ti, dict):
+        ti = {}
+    tool = tool_raw
+    if tool_raw and tool_raw not in ("Bash", "Write", "Edit", "MultiEdit", "Agent"):
+        mapped = _TOOL_ALIASES.get(tool_raw) or _matcher_tool_aliases().get(tool_raw)
+        tool = mapped or tool_raw       # 未映射 ⇒ 保持原名，走未知工具 fail-closed
     if tool == "Bash":
         # D10 cwd 臂（board #130 rev3 A2）：事件负载自带工具侧 cwd，相对路径按它解析
-        d = classify(ti.get("command", ""), tool_cwd=event.get("cwd") or None)
+        d = classify(ti.get("command") or ti.get("cmd") or "", tool_cwd=event.get("cwd") or None)
     elif tool in ("Write", "Edit", "MultiEdit"):
         # 只判定目标文件路径（Write/Edit 文档中提到 ~/.gan-zhong-xue 不误杀）
-        fp = ti.get("file_path") or ti.get("path") or ""
+        fp = ti.get("file_path") or ti.get("path") or ti.get("filePath") or ""
         if not _is_protected(fp):
             return 0
         d = Decision(False, "write-tool:protected-path")
     elif tool == "Agent":
-        prompt = ti.get("prompt", "")
+        prompt = ti.get("prompt") or ti.get("instructions") or ""
         if not _in_scope(prompt):
             return 0
         d = Decision(False, "agent:protected-ref")
     else:
-        return 0
+        # D11-③（用户 PR #12 评审六步-③）：未知工具名**不再默认放行**——事件
+        # 负载任何字符串引用受保护目录即拒（fail-closed）；完全未提及才放行。
+        # 实测矩阵（用户 PR #12 评审）：search_replace / run_terminal_command /
+        # camelCase toolName 三形已由映射与钉覆盖。
+        for s in _payload_strings(event):
+            if _in_scope(s):
+                d = Decision(False, "unknown-tool:protected-path")
+                break
+        else:
+            return 0
 
     if d.allow and d.rule == "out-of-scope":
         return 0
@@ -1691,6 +1761,42 @@ def selftest():
             fails.append("DENY case allowed: %r" % c)
         elif rule and not d.rule.startswith(rule):
             fails.append("DENY case %r hit %s, expected %s*" % (c, d.rule, rule))
+    # ── D11 跨宿主事件级钉（用户 PR #12 评审六步①②③＋用户实测矩阵）──
+    # _handle 直测事件字典；临时 GZX_DIR 承接 audit 写入（自检不碰真实数据）。
+    import tempfile as _tempfile
+    _t = _tempfile.mkdtemp(prefix="gzx-d11-")
+    _old_gzx = globals()["GZX_DIR"]
+    globals()["GZX_DIR"] = _t
+    try:
+        ev_cases = [
+            ({"tool_name": "run_terminal_command",
+              "tool_input": {"command": "echo hi > ~/.gan-zhong-xue/map.md"}}, 2,
+             "宿主别名 run_terminal_command→Bash：写重定向拒"),
+            ({"tool_name": "run_terminal_command",
+              "tool_input": {"command": "sha256sum ~/.gan-zhong-xue/map.md"}}, 0,
+             "宿主别名 run_terminal_command→Bash：只读放行"),
+            ({"toolName": "Write",
+              "tool_input": {"file_path": "~/.gan-zhong-xue/map.md", "content": "x"}}, 2,
+             "camelCase toolName：写字受保护路径拒"),
+            ({"tool_name": "search_replace",
+              "tool_input": {"path": "~/.gan-zhong-xue/map.md", "old_str": "a", "new_str": "b"}}, 2,
+             "宿主别名 search_replace→Edit：受保护路径拒"),
+            ({"tool_name": "some_future_tool",
+              "tool_input": {"file_path": "~/.gan-zhong-xue/pending.md"}}, 2,
+             "未知工具 fail-closed：负载引用受保护目录即拒"),
+            ({"tool_input": {"file_path": "~/.gan-zhong-xue/map.md"}}, 2,
+             "无工具名字段：负载引用受保护目录即拒"),
+            ({"tool_name": "unknown_tool", "tool_input": {"query": "hello world"}}, 0,
+             "未知工具未提及受保护目录：放行"),
+            ({"tool_name": "WebFetch", "tool_input": {"url": "https://example.com"}}, 0,
+             "未映射且未提及受保护目录的宿主工具：放行"),
+        ]
+        for ev, want, label in ev_cases:
+            got = _handle(ev)
+            if got != want:
+                fails.append("D11 %s: rc=%d want=%d" % (label, got, want))
+    finally:
+        globals()["GZX_DIR"] = _old_gzx
     for f in fails:
         print("FAIL " + f)
     for s in skipped:

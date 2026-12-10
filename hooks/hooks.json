@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Write|Edit|MultiEdit|Agent",
+        "matcher": "Bash|Write|Edit|MultiEdit|Agent|run_terminal_command|search_replace",
         "hooks": [
           {
             "type": "command",
