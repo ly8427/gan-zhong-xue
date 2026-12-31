@@ -8,7 +8,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-Plugin%20Marketplace-black)](#30-秒上手)
-[![Forkable Templates](https://img.shields.io/badge/Domain%20Templates-3%20Included-green)](#fork-与领域模板定制)
+[![Domain Checklists](https://img.shields.io/badge/Domain%20Checklists-3%20Included-green)](#fork-与领域参考清单)
 
 你在用 Claude Code 高速交付。但交付物里有一部分是「甩手让 AI 做了、自己没真懂」的——AI 干活时早解释过，你没接住。这个 skill 不是再讲一遍，是**认知健身房，不是问答 bot**。先让你猜、逼你想，不直接喂答案——**费力是功能，不是 bug**。
 
@@ -40,7 +40,7 @@
 | 维度 | 普通 AI 讲解 | 干中学（`/gan-zhong-xue`） |
 |---|---|---|
 | 交互姿态 | 直接灌答案，听完觉得懂了、隔天就忘 | 先让你猜、暴露盲区，再围绕真实改动追问 |
-| 持久化载体 | 一次性聊天记录，关掉即消失 | 跨会话持久化本地知识地图 `~/.gan-zhong-xue/` |
+| 持久化载体 | 一次性聊天记录，关掉即消失 | 跨会话持久化本地知识地图（`~/.gan-zhong-xue/map.md` + `map.jsonl`） |
 | 验证机制 | 无验证 | 带时间戳与「待复验」状态，用未来行为证伪过去地图 |
 | 防漏题隔离 | 同会话自带上下文偏见 | **冷读 sub-agent** 不看对话历史，防作者盲区与漏答案 |
 
@@ -50,23 +50,23 @@
 
 ---
 
-## Fork 与领域模板定制
+## Fork 与领域参考清单
 
-想把「干中学」改造成你专属技术栈的认知训练器？直接 **Fork 本仓库**，参考 `templates/` 里的开箱即用学习地图模板：
+想按自己的技术栈梳理常见 vibe-coding 盲区？`templates/` 提供了 3 套**领域概念参考清单 / 种子指南**（注：**这些文件是参考材料，不会被 Skill 启动时自动加载**——请勿直接复制到 `~/.gan-zhong-xue/` 期待自动生效；实际使用时在真实改动中触发 `/gan-zhong-xue` 并指明想重点检验的盲区，Skill 会在本轮结束后自动以 `>>` 追加写入 `~/.gan-zhong-xue/map.md` 与 `~/.gan-zhong-xue/map.jsonl`）：
 
-- **[模型后训练（Model Post-Training）模板](templates/post-training-map.md)**：覆盖 SFT Loss Mask、LoRA 缩放、DPO Beta、GRPO 组内优势、RLVR Verifier 防作弊与评测泄漏。
-- **[C++ 与系统架构模板](templates/cpp-systems-map.md)**：覆盖生命周期、内存序并发、CMake ABI、异步背压与缓存行布局。
-- **[AI Agent 与 MCP 工程模板](templates/agent-engineering-map.md)**：覆盖协议硬约束 vs Prompt 软约束、冷读隔离、幂等性与沙箱边界。
+- **[模型后训练（Model Post-Training）参考清单](templates/post-training-map.md)**：覆盖 SFT Loss Mask、LoRA 缩放、DPO Beta、GRPO 组内优势、RLVR Verifier 防作弊与评测泄漏。
+- **[C++ 与系统架构参考清单](templates/cpp-systems-map.md)**：覆盖生命周期、内存序并发、CMake ABI、异步背压与缓存行布局。
+- **[AI Agent 与 MCP 工程参考清单](templates/agent-engineering-map.md)**：覆盖协议硬约束 vs Prompt 软约束、冷读隔离、幂等性与沙箱边界。
 
-欢迎提交 PR 贡献你的细分领域模板！详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+欢迎 Fork 定制或提交 PR 贡献新的领域参考清单！详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ---
 
-## 隐私（硬门槛）
+## 隐私边界（请区分持久化层与模型推理层）
 
-跑在你**真实工作代码**上（可能是公司代码）。硬规则：
-- 地图、pending、任何总结里**禁止写入具体值**（芯片型号、寄存器地址、IP、密钥、公司名、产品名、内部路径）——只记抽象后的概念。
-- **一切只落本地 `~/.gan-zhong-xue/`，永不外传、永不进任何联网报告。**
+跑在你**真实工作代码**上（可能是公司代码），请明确区分两层边界：
+- **Skill 本地持久化地图（`~/.gan-zhong-xue/`）**：`map.md`、`map.jsonl`、`pending.md` **只写入你本机磁盘**（权限 `700`），Skill 本身不向任何第三方发送遥测或上传地图；且硬性禁止写入具体值（芯片型号、寄存器地址、IP、密钥、公司名、产品名、内部路径）——只记抽象后的概念。
+- **底层 LLM 推理传输**：本工具是运行在 Claude Code 里的 Skill；你在当前会话里让 Claude Code 查看的代码改动与追问对话，仍会按照你在 Claude Code 中配置的模型服务商（Anthropic 或你自建/代理端点）的策略进行推理处理。请遵循你所在团队对代码接入 LLM 的合规要求。
 
 ---
 

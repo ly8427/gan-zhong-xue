@@ -4,11 +4,11 @@
 
 > **Cures vibe-coding: your shipped output keeps growing, but your understanding doesn't keep up.**
 >
-> A Claude Code skill that turns real AI-shipped changes you were present for into durable understanding — via Socratic probing, a cold-reading sub-agent, and a persistent local understanding map (`~/.gan-zhong-xue/`).
+> A Claude Code skill that turns real AI-shipped changes you were present for into durable understanding — via Socratic probing, a cold-reading sub-agent, and a persistent local understanding map (`~/.gan-zhong-xue/map.md` + `map.jsonl`).
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-Plugin%20Marketplace-black)](#try-it-in-30-seconds)
-[![Forkable Templates](https://img.shields.io/badge/Domain%20Templates-3%20Included-green)](#fork--customize-domain-templates)
+[![Domain Checklists](https://img.shields.io/badge/Domain%20Checklists-3%20Included-green)](#fork--domain-reference-checklists)
 
 You ship fast with Claude Code. Some of what you shipped, you let the AI do hands-off and never truly understood — even though it explained while working. This skill doesn't re-explain. It is a **cognitive gym, not an answer bot.** It makes you guess first, pushes you to think, and doesn't hand you the answer — **the effort is the feature, not a bug.**
 
@@ -38,7 +38,7 @@ Pair it with a **strong model** (Opus-class recommended) so probing stays sharp 
 | Dimension | Generic AI Explanation | 干中学 (`/gan-zhong-xue`) |
 |---|---|---|
 | Posture | Spoon-feeds answers; illusion of competence | Forces you to predict first, exposes blind spots on your real diff |
-| Persistence | Ephemeral chat history | Cross-session local understanding map at `~/.gan-zhong-xue/` |
+| Persistence | Ephemeral chat history | Cross-session local map (`~/.gan-zhong-xue/map.md` + `map.jsonl`) |
 | Verification | None | Timestamps + "pending re-verification" falsified by future behavior |
 | Bias Isolation | Same conversation leaks answers | **Cold sub-agent** without chat history prevents author blind spots |
 
@@ -48,23 +48,23 @@ Pair it with a **strong model** (Opus-class recommended) so probing stays sharp 
 
 ---
 
-## Fork & Customize Domain Templates
+## Fork & Domain Reference Checklists
 
-Want to adapt `gan-zhong-xue` into a cognitive gym for your own stack? **Fork this repo** and start from our ready-to-use templates in `templates/`:
+`templates/` includes 3 **domain concept reference checklists / seed guides** for common vibe-coding blind spots. **Important:** these files are **reference checklists — they are NOT auto-loaded by the skill on startup** (do not simply copy them into `~/.gan-zhong-xue/` expecting auto-initialization). Instead, reference a checklist item while running `/gan-zhong-xue` on a real commit; after the round finishes, the skill itself appends the verified abstract node into `~/.gan-zhong-xue/map.md` (detailed notes) and `~/.gan-zhong-xue/map.jsonl` (structured index):
 
-- **[Model Post-Training Map](templates/post-training-map.md)**: SFT loss masking, LoRA scaling, DPO `beta`, GRPO group advantage, RLVR verifier anti-hacking, and eval leakage.
-- **[C++ & Systems Engineering Map](templates/cpp-systems-map.md)**: ownership/lifetimes, memory ordering, CMake ABI boundaries, async backpressure, and cache layout.
-- **[AI Agent & MCP Engineering Map](templates/agent-engineering-map.md)**: protocol-level enforcement vs. prompt etiquette, cold-context isolation, idempotency, and sandbox boundaries.
+- **[Model Post-Training Checklist](templates/post-training-map.md)**: SFT loss masking, LoRA scaling, DPO `beta`, GRPO group advantage, RLVR verifier anti-hacking, and eval leakage.
+- **[C++ & Systems Engineering Checklist](templates/cpp-systems-map.md)**: ownership/lifetimes, memory ordering, CMake ABI boundaries, async backpressure, and cache layout.
+- **[AI Agent & MCP Engineering Checklist](templates/agent-engineering-map.md)**: protocol-level enforcement vs. prompt etiquette, cold-context isolation, idempotency, and sandbox boundaries.
 
-PRs for new domain templates are very welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+PRs for new domain checklists are very welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 
-## Privacy (Hard Rule)
+## Privacy Boundary (Persistence Layer vs. LLM Inference)
 
-Designed to run on **real work code** (including proprietary repos):
-- Concrete identifiers (chip models, register addresses, IPs, secrets, company/product names, internal paths) are **strictly forbidden** in maps and summaries — only abstracted concepts are recorded.
-- **Everything stays local in `~/.gan-zhong-xue/`** — never uploaded or sent anywhere.
+Designed to run on **real work code** — please note the exact boundary between local persistence and model inference:
+- **Local persistence (`~/.gan-zhong-xue/`)**: `map.md`, `map.jsonl`, and `pending.md` are stored **strictly on local disk** (`chmod 700`), with zero telemetry or upload by the skill itself. Concrete identifiers (chip models, register addresses, IPs, secrets, company/product names, internal paths) are **strictly forbidden** in persisted notes — only abstracted concepts are recorded.
+- **Underlying LLM inference**: Because this is a Claude Code skill operating on your real diffs, prompts and code context in your active session are still processed by whichever model provider you configured in Claude Code. Follow your organization's policy for sending code to that provider.
 
 ---
 
