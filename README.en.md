@@ -2,72 +2,81 @@
 
 # 干中学 (Learning by Doing)
 
-> Cures **vibe-coding**: your shipped output keeps growing, but your understanding doesn't keep up.
+> **Cures vibe-coding: your shipped output keeps growing, but your understanding doesn't keep up.**
+>
+> A Claude Code skill that turns real AI-shipped changes you were present for into durable understanding — via Socratic probing, a cold-reading sub-agent, and a persistent local understanding map (`~/.gan-zhong-xue/`).
 
-You ship fast with Claude Code. Some of what you shipped, you let the AI do hands-off and never truly understood — even though it explained while working. This skill doesn't re-explain. It takes **a real change you were present for** and walks you, turn by turn, from "I recognize it" to "I actually understand it, can restate it, and can transfer it."
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-Plugin%20Marketplace-black)](#try-it-in-30-seconds)
+[![Forkable Templates](https://img.shields.io/badge/Domain%20Templates-3%20Included-green)](#fork--customize-domain-templates)
 
-It's a **cognitive gym, not an answer bot.** It makes you guess first, pushes you to think, and doesn't hand you the answer — **the effort is the feature, not a bug.**
+You ship fast with Claude Code. Some of what you shipped, you let the AI do hands-off and never truly understood — even though it explained while working. This skill doesn't re-explain. It is a **cognitive gym, not an answer bot.** It makes you guess first, pushes you to think, and doesn't hand you the answer — **the effort is the feature, not a bug.**
 
-> The skill body is in Chinese (its triggers, its philosophy anchors like 绝知此事要躬行 / "to truly know it, you must do it yourself"). Claude follows those rules in any language — **talk to it in English, it answers in English.**
+> The skill body is authored in Chinese (including its philosophy anchors like *绝知此事要躬行* / "to truly know it, you must do it yourself"). Claude follows those rules in any language — **talk to it in English, and it runs the entire session in English.**
 
 ---
 
-## Try it (30 seconds)
+## Try It in 30 Seconds
 
-```
+```bash
 /plugin marketplace add ly8427/gan-zhong-xue
 /plugin install gan-zhong-xue@gan-zhong-xue
 ```
 
 Then, mid-task or after a commit — **three ways to trigger** (most → least reliable):
 
-- **Most reliable**: type `/gan-zhong-xue` (slash commands match the ASCII name only; `/干中学` won't fire)
-- **Natural**: say something specific: "干中学" / "help me actually understand what you just did" / "I can't explain this commit"; mid-task works too: "wait, I didn't follow that step" / "why did you change it this way"
-- ⚠️ Vague "I don't get it, explain" may not trigger — this skill needs the intent "understand a real change I was part of", not a generic code question
+- **Most reliable**: type `/gan-zhong-xue` (slash commands match the ASCII name only)
+- **Natural**: say something specific: *"help me actually understand what you just did"* / *"I can't explain this commit"*; mid-task works too: *"wait, I didn't follow that step"* / *"why did you change it this way"*
+- ⚠️ Vague *"I don't get it, explain"* may not trigger — the skill targets understanding a **real change you were part of**, not generic codebase Q&A.
 
-**Use a strong model** (Opus-class). Weaker models dump answers and ask stiffly.
-
-⚠️ **Be honest when you don't know** — that's the signal it catches you with. Faking it just corrupts your own map.
+Pair it with a **strong model** (Opus-class recommended) so probing stays sharp instead of dumping walls of text. And **say "I don't know" honestly** — bluffing only corrupts your understanding map.
 
 ---
 
-## What makes it different from "open another session and ask AI to explain the repo"
+## How Is This Different from Asking AI to Explain a Repo?
 
-**The product is a *map*, not a *lesson*.** Every round writes one cell to a cross-session, persistent map (`~/.gan-zhong-xue/`), with a timestamp and a "needs re-verification" status. 🟢 only means "understood today" — real understanding is earned later, when the map catches you on the same concept and you pass a transfer question. Without the map, this degrades into a one-off smart chat.
+| Dimension | Generic AI Explanation | 干中学 (`/gan-zhong-xue`) |
+|---|---|---|
+| Posture | Spoon-feeds answers; illusion of competence | Forces you to predict first, exposes blind spots on your real diff |
+| Persistence | Ephemeral chat history | Cross-session local understanding map at `~/.gan-zhong-xue/` |
+| Verification | None | Timestamps + "pending re-verification" falsified by future behavior |
+| Bias Isolation | Same conversation leaks answers | **Cold sub-agent** without chat history prevents author blind spots |
 
-**Two modes**: *Steering* (invoke mid-task to steer direction) — payoff is immediate, most natural. *Learning* (review after a commit).
-
-**Cold-read sub-agent**: when picking what to dig into, it spawns an outsider sub-agent that only sees the final diff — not the dev conversation — to avoid author blind spots and leaking the answer into the question.
-
----
-
-## Privacy (hard gate)
-
-Runs on your **real working code** (possibly company code). Hard rules:
-- The map, pending queue, and any summary **never contain concrete values** (chip models, register addresses, IPs, keys, company/product names, internal paths) — only abstracted concepts.
-- **Everything stays local at `~/.gan-zhong-xue/`. Never sent anywhere.**
+**Two Modes**:
+- **Steer** (mid-task): pause and interrogate a step before the AI digs into the wrong direction.
+- **Learn** (post-commit): close the gap on what you just shipped.
 
 ---
 
-## Honest limitations (please read)
+## Fork & Customize Domain Templates
 
-- **All evidence that "it works" is n=1 (designer-tested).** To actually falsify it, independent testers are needed — **that's the one experiment missing before public release, and the gate is real humans, not code.** This is published precisely to find those testers. You.
-- Judgment-call abysses ("which `if` to change", "will this architecture rot in 3 months") have no in-the-moment judge — truth comes from time and production consequences. It doesn't pretend to grade them; it only trains you to honestly face what you do and don't understand.
+Want to adapt `gan-zhong-xue` into a cognitive gym for your own stack? **Fork this repo** and start from our ready-to-use templates in `templates/`:
 
-**Your feedback is the only fuel for improving it.** See below.
+- **[Model Post-Training Map](templates/post-training-map.md)**: SFT loss masking, LoRA scaling, DPO `beta`, GRPO group advantage, RLVR verifier anti-hacking, and eval leakage.
+- **[C++ & Systems Engineering Map](templates/cpp-systems-map.md)**: ownership/lifetimes, memory ordering, CMake ABI boundaries, async backpressure, and cache layout.
+- **[AI Agent & MCP Engineering Map](templates/agent-engineering-map.md)**: protocol-level enforcement vs. prompt etiquette, cold-context isolation, idempotency, and sandbox boundaries.
+
+PRs for new domain templates are very welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 
-## Feedback
+## Privacy (Hard Rule)
 
-After a round, please open an issue using the [feedback template](.github/ISSUE_TEMPLATE/feedback.md) and tell me three things — especially the sentence "what I didn't see coming about this change was ___." That's the only success signal it cares about.
+Designed to run on **real work code** (including proprietary repos):
+- Concrete identifiers (chip models, register addresses, IPs, secrets, company/product names, internal paths) are **strictly forbidden** in maps and summaries — only abstracted concepts are recorded.
+- **Everything stays local in `~/.gan-zhong-xue/`** — never uploaded or sent anywhere.
 
-- [中文 README（主入口）](README.md)
-- [A real round (example)](examples/real-round-1.md)
+---
+
+## Feedback & Further Reading
+
+After running one round, please open an issue using the [feedback template](.github/ISSUE_TEMPLATE/feedback.md) — especially the line *"What I hadn't realized about this change was ___"*.
+
+- [中文说明](README.md)
+- [Real round example](examples/real-round-1.md)
 - [Design notes](docs/design.md)
-
----
+- [Contributing](CONTRIBUTING.md)
 
 ## License
 
-MIT.
+[MIT](LICENSE)
