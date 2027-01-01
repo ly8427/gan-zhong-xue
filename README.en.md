@@ -10,6 +10,8 @@
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-Plugin%20Marketplace-black)](#try-it-in-30-seconds)
 [![Domain Checklists](https://img.shields.io/badge/Domain%20Checklists-3%20Included-green)](#fork--domain-reference-checklists)
 
+![gan-zhong-xue demo — Socratic probing on a real diff, surfacing blind spots, and updating the local understanding map](assets/demo.gif)
+
 You ship fast with Claude Code. Some of what you shipped, you let the AI do hands-off and never truly understood — even though it explained while working. This skill doesn't re-explain. It is a **cognitive gym, not an answer bot.** It makes you guess first, pushes you to think, and doesn't hand you the answer — **the effort is the feature, not a bug.**
 
 > The skill body is authored in Chinese (including its philosophy anchors like *绝知此事要躬行* / "to truly know it, you must do it yourself"). Claude follows those rules in any language — **talk to it in English, and it runs the entire session in English.**
