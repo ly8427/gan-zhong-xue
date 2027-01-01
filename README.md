@@ -10,6 +10,8 @@
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-Plugin%20Marketplace-black)](#30-秒上手)
 [![Domain Checklists](https://img.shields.io/badge/Domain%20Checklists-3%20Included-green)](#fork-与领域参考清单)
 
+![干中学演示 — 围绕真实改动触发苏格拉底追问、暴露盲区并更新本地知识地图](assets/demo.gif)
+
 你在用 Claude Code 高速交付。但交付物里有一部分是「甩手让 AI 做了、自己没真懂」的——AI 干活时早解释过，你没接住。这个 skill 不是再讲一遍，是**认知健身房，不是问答 bot**。先让你猜、逼你想，不直接喂答案——**费力是功能，不是 bug**。
 
 > 哲学锚：「知之为知之，不知为不知，是知也」/「绝知此事要躬行」/「少就是多」。
